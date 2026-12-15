@@ -1,22 +1,23 @@
-# HAPP Finder
+# Guri — VPN Subscription Finder
 
-Android 9+ application for collecting VPN subscription links and handing them to an installed compatible VPN client.
+Android 9+ app for automatically discovering publicly indexed VPN subscription links and handing found entries to an installed VPN client.
 
-## Current MVP
+## Current implementation
 
-- Accepts subscription links shared from Telegram, browsers, and other apps.
-- Accepts HAPP, VLESS, VMess, Trojan, Shadowsocks, SOCKS, HTTP and HTTPS links.
-- Keeps an on-device list of saved links.
-- Opens the Android app chooser so the user can select an installed VPN client that supports the link.
-- Provides a public-web search shortcut for discovering Telegram posts that contain VPN subscription links.
-- Downloads HTTP(S) subscription content for a basic reachability check before import.
+- Automatically runs several public web-search queries for HAPP, VLESS, VMess, Trojan and Shadowsocks references.
+- Opens publicly indexed Telegram channel previews discovered by those searches and scans their visible page content.
+- Collects supported protocol links and subscription-like HTTPS links; deduplicates and stores results on-device.
+- Detects installed Android apps that accept text shares or HAPP deep links.
+- Lets the user choose a target VPN app and sends the collected entries to that app.
 
-## Important limitations
+## Important limits
 
-Telegram does not provide an unrestricted anonymous API for automatically searching every public channel. Full automated Telegram discovery requires a Telegram client/API integration, user authorization, rate-limit handling, and compliance with Telegram's terms. The current search shortcut uses public web search and is not a background crawler.
+This is an initial automatic discovery implementation, not a complete Telegram crawler. It searches only public pages exposed by the search index and Telegram preview pages; private channels, unindexed posts, rate-limited pages and posts not visible in previews will not be found. Search providers can change markup or block automated requests, so discovery can return zero results even when subscriptions exist.
 
-VPN clients do not share one universal import interface. The app uses Android share/open intents; successful import depends on the selected VPN client and supported link format. The app does not silently enable a VPN. The user confirms import and connection in the VPN client.
+There is no universal Android API for importing subscriptions into every VPN client. Guri sends links using Android VIEW/SHARE intents. A target client may reject a format, require confirmation, or only import one entry at a time. Guri does not silently establish a VPN connection.
+
+A full Telegram-native discovery service would require a separately hosted Telegram API/MTProto component, API credentials, authorization and rate-limit handling. This Android-only build does not claim that capability.
 
 ## Build
 
-GitHub Actions builds a debug APK on every push to main and on manual workflow dispatch. Download the HAPP-Finder-debug-apk artifact from the workflow run.
+GitHub Actions builds a debug APK on pushes to `main` and manual workflow dispatch. Download the `Guri-debug-apk` artifact from the Actions run.

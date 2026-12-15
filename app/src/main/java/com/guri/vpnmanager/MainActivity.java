@@ -4,18 +4,21 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.ResolveInfo;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
-import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.io.BufferedReader;
+import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLEncoder;
@@ -30,43 +33,43 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 public class MainActivity extends Activity {
-    private static final String PREFS = "happ_finder";
-    private static final String SAVED_LINKS = "saved_links";
-    private static final int BG = Color.rgb(13, 17, 26);
-    private static final int PANEL = Color.rgb(25, 32, 45);
-    private static final int ACCENT = Color.rgb(91, 156, 255);
-    private static final Pattern LINK_PATTERN = Pattern.compile(
-            "(?i)(happ://[^\\s\\\"'<>]+|(?:vless|vmess|trojan|ss|socks)://[^\\s\\\"'<>]+|https?://[^\\s\\\"'<>]+)");
+    private static final String PREFS = "guri_finder";
+    private static final String SAVED = "found_subscriptions";
+    private static final int BG = Color.rgb(12, 16, 25);
+    private static final int PANEL = Color.rgb(25, 33, 47);
+    private static final int ACCENT = Color.rgb(82, 148, 255);
+    private static final Pattern CONFIG = Pattern.compile("(?i)(happ://add/[^\\s\\\"'<>]+|vless://[^\\s\\\"'<>]+|vmess://[^\\s\\\"'<>]+|trojan://[^\\s\\\"'<>]+|ss://[^\\s\\\"'<>]+|socks://[^\\s\\\"'<>]+)");
+    private static final Pattern WEB = Pattern.compile("https?://[^\\s\\\"'<>]+", Pattern.CASE_INSENSITIVE);
+    private static final Pattern TELEGRAM = Pattern.compile("https?://t\\.me/(?:s/)?([A-Za-z0-9_]{5,})", Pattern.CASE_INSENSITIVE);
 
-    private final ExecutorService executor = Executors.newSingleThreadExecutor();
-    private EditText linkInput;
+    private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private SharedPreferences prefs;
+    private LinearLayout results;
     private TextView status;
-    private LinearLayout savedContainer;
-    private SharedPreferences preferences;
+    private Button scanButton;
+    private final LinkedHashSet<String> found = new LinkedHashSet<>();
 
-    @Override
-    public void onCreate(Bundle state) {
+    @Override public void onCreate(Bundle state) {
         super.onCreate(state);
-        preferences = getSharedPreferences(PREFS, MODE_PRIVATE);
-        buildScreen();
-        handleIncomingIntent(getIntent());
-        renderSavedLinks();
+        prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+        found.addAll(prefs.getStringSet(SAVED, Collections.emptySet()));
+        drawUi();
+        renderResults();
+        handleIncoming(getIntent());
     }
 
-    @Override
-    protected void onNewIntent(Intent intent) {
+    @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        handleIncomingIntent(intent);
+        handleIncoming(intent);
     }
 
-    @Override
-    protected void onDestroy() {
-        executor.shutdownNow();
+    @Override protected void onDestroy() {
+        worker.shutdownNow();
         super.onDestroy();
     }
 
-    private void buildScreen() {
+    private void drawUi() {
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         LinearLayout root = new LinearLayout(this);
@@ -75,291 +78,261 @@ public class MainActivity extends Activity {
         root.setBackgroundColor(BG);
         scroll.addView(root);
 
-        TextView brand = new TextView(this);
-        brand.setText("HAPP FINDER");
-        brand.setTextColor(Color.WHITE);
-        brand.setTextSize(27);
-        brand.setGravity(Gravity.CENTER_VERTICAL);
-        brand.setLetterSpacing(0.08f);
-        root.addView(brand);
+        TextView logo = text("GURI", 30, Color.WHITE, true);
+        logo.setLetterSpacing(0.16f);
+        root.addView(logo);
+        root.addView(text("Автоматический поиск VPN-подписок", 15, Color.LTGRAY, false));
+        root.addView(text("Ищет публичные Telegram-публикации и открытые веб-страницы. Каналы и ссылки вручную добавлять не нужно.", 13, Color.LTGRAY, false), spaced());
 
-        TextView subtitle = new TextView(this);
-        subtitle.setText("Поиск, хранение и импорт VPN-подписок");
-        subtitle.setTextColor(Color.LTGRAY);
-        subtitle.setTextSize(14);
-        subtitle.setPadding(0, dp(5), 0, dp(22));
-        root.addView(subtitle);
+        scanButton = button("НАЙТИ ПОДПИСКИ АВТОМАТИЧЕСКИ", true);
+        scanButton.setOnClickListener(v -> startScan());
+        root.addView(scanButton, spaced());
 
-        TextView searchTitle = sectionTitle("Поиск публичных источников");
-        root.addView(searchTitle);
-        TextView searchInfo = body("Ищем открытые публикации Telegram и веб-страницы с VPN-ссылками. Результаты открываются во внешнем поиске; найденную ссылку можно отправить в HAPP Finder через меню «Поделиться».");
-        root.addView(searchInfo);
+        Button importAll = button("Передать все найденные в VPN-приложение", false);
+        importAll.setOnClickListener(v -> chooseTarget());
+        root.addView(importAll, spaced());
 
-        Button searchButton = primaryButton("Искать подписки в Telegram");
-        searchButton.setOnClickListener(v -> openPublicSearch());
-        root.addView(searchButton, spaced());
-
-        View divider = new View(this);
-        divider.setBackgroundColor(Color.rgb(48, 58, 75));
-        LinearLayout.LayoutParams dividerParams = new LinearLayout.LayoutParams(-1, dp(1));
-        dividerParams.setMargins(0, dp(22), 0, dp(20));
-        root.addView(divider, dividerParams);
-
-        root.addView(sectionTitle("Добавить подписку"));
-        linkInput = new EditText(this);
-        linkInput.setSingleLine(false);
-        linkInput.setMinLines(2);
-        linkInput.setTextSize(14);
-        linkInput.setHint("Вставь ссылку HAPP / VLESS / VMess / HTTPS…");
-        linkInput.setHintTextColor(Color.GRAY);
-        linkInput.setTextColor(Color.WHITE);
-        linkInput.setPadding(dp(14), dp(12), dp(14), dp(12));
-        linkInput.setBackgroundColor(PANEL);
-        root.addView(linkInput, spaced());
-
-        Button saveButton = primaryButton("Сохранить подписку");
-        saveButton.setOnClickListener(v -> saveFromInput());
-        root.addView(saveButton, spaced());
-
-        Button importButton = secondaryButton("Выбрать VPN-приложение и импортировать");
-        importButton.setOnClickListener(v -> importFromInput());
-        root.addView(importButton, spaced());
-
-        status = body("Готово. Можно вставить ссылку или поделиться ею с приложением из Telegram.");
-        status.setPadding(0, dp(12), 0, dp(8));
+        status = text("Готово к поиску. Нажми кнопку автоматического поиска.", 13, Color.rgb(170, 195, 230), false);
+        status.setPadding(0, dp(12), 0, dp(16));
         root.addView(status);
 
-        View divider2 = new View(this);
-        divider2.setBackgroundColor(Color.rgb(48, 58, 75));
-        LinearLayout.LayoutParams divider2Params = new LinearLayout.LayoutParams(-1, dp(1));
-        divider2Params.setMargins(0, dp(20), 0, dp(20));
-        root.addView(divider2, divider2Params);
+        View line = new View(this);
+        line.setBackgroundColor(Color.rgb(48, 60, 80));
+        root.addView(line, new LinearLayout.LayoutParams(-1, dp(1)));
 
-        TextView savedTitle = sectionTitle("Мои подписки");
-        root.addView(savedTitle);
-        savedContainer = new LinearLayout(this);
-        savedContainer.setOrientation(LinearLayout.VERTICAL);
-        root.addView(savedContainer);
+        root.addView(text("НАЙДЕННЫЕ ПОДПИСКИ", 17, Color.WHITE, true), spaced());
+        results = new LinearLayout(this);
+        results.setOrientation(LinearLayout.VERTICAL);
+        root.addView(results);
 
-        TextView footer = body("Импорт выполняется через стандартное меню Android. Совместимость зависит от выбранного VPN-клиента. Подключение VPN всегда подтверждается в самом клиенте.");
-        footer.setTextSize(12);
-        footer.setPadding(0, dp(24), 0, 0);
-        root.addView(footer);
-
+        TextView note = text("Важно: поиск работает по публично индексируемым данным и не может гарантировать обнаружение каждой публикации Telegram. Это не полный обход Telegram. Совместимость и массовый импорт зависят от выбранного VPN-клиента.", 11, Color.GRAY, false);
+        note.setPadding(0, dp(22), 0, 0);
+        root.addView(note);
         setContentView(scroll);
     }
 
-    private void openPublicSearch() {
-        String query = "site:t.me/s (happ://add OR vless:// OR vmess:// OR trojan:// OR ss://) VPN subscription";
-        try {
-            Uri uri = Uri.parse("https://www.google.com/search?q=" + URLEncoder.encode(query, "UTF-8"));
-            startActivity(new Intent(Intent.ACTION_VIEW, uri));
-            setStatus("Открыт поиск публичных Telegram-публикаций. Ссылку из результата отправь через «Поделиться» → HAPP Finder.");
-        } catch (Exception e) {
-            setStatus("Не удалось открыть поиск: " + e.getMessage());
-        }
-    }
-
-    private void saveFromInput() {
-        String link = extractLink(linkInput.getText().toString());
-        if (link == null) {
-            setStatus("Не найдена поддерживаемая ссылка. Проверь формат.");
-            return;
-        }
-        saveLink(link);
-        linkInput.setText(link);
-        setStatus("Подписка сохранена на устройстве.");
-        renderSavedLinks();
-        if (isHttp(link)) checkHttpLink(link);
-    }
-
-    private void importFromInput() {
-        String link = extractLink(linkInput.getText().toString());
-        if (link == null) {
-            setStatus("Сначала вставь ссылку подписки.");
-            return;
-        }
-        saveLink(link);
-        renderSavedLinks();
-        launchVpnChooser(link);
-    }
-
-    private void handleIncomingIntent(Intent intent) {
-        if (intent == null) return;
-        String incoming = null;
-        String action = intent.getAction();
-        if (Intent.ACTION_SEND.equals(action)) {
-            incoming = intent.getStringExtra(Intent.EXTRA_TEXT);
-        } else if (Intent.ACTION_VIEW.equals(action) && intent.getData() != null) {
-            incoming = intent.getData().toString();
-        }
-        String link = extractLink(incoming);
-        if (link != null && linkInput != null) {
-            linkInput.setText(link);
-            saveLink(link);
-            setStatus("Получена ссылка из другого приложения. Можно сохранить или передать VPN-клиенту.");
-            renderSavedLinks();
-        }
-    }
-
-    private String extractLink(String text) {
-        if (text == null) return null;
-        Matcher matcher = LINK_PATTERN.matcher(text.trim());
-        if (!matcher.find()) return null;
-        String link = matcher.group(1).replaceAll("[),.;]+$", "");
-        String lower = link.toLowerCase();
-        if (lower.startsWith("http://") || lower.startsWith("https://")
-                || lower.startsWith("happ://") || lower.startsWith("vless://")
-                || lower.startsWith("vmess://") || lower.startsWith("trojan://")
-                || lower.startsWith("ss://") || lower.startsWith("socks://")) {
-            return link;
-        }
-        return null;
-    }
-
-    private void saveLink(String link) {
-        Set<String> links = new LinkedHashSet<>(preferences.getStringSet(SAVED_LINKS, Collections.emptySet()));
-        links.add(link);
-        preferences.edit().putStringSet(SAVED_LINKS, links).apply();
-    }
-
-    private void removeLink(String link) {
-        Set<String> links = new LinkedHashSet<>(preferences.getStringSet(SAVED_LINKS, Collections.emptySet()));
-        links.remove(link);
-        preferences.edit().putStringSet(SAVED_LINKS, links).apply();
-        renderSavedLinks();
-    }
-
-    private void renderSavedLinks() {
-        if (savedContainer == null) return;
-        savedContainer.removeAllViews();
-        List<String> links = new ArrayList<>(preferences.getStringSet(SAVED_LINKS, Collections.emptySet()));
-        Collections.sort(links);
-        if (links.isEmpty()) {
-            savedContainer.addView(body("Пока нет сохранённых подписок."));
-            return;
-        }
-        for (String link : links) {
-            LinearLayout card = new LinearLayout(this);
-            card.setOrientation(LinearLayout.VERTICAL);
-            card.setPadding(dp(13), dp(12), dp(13), dp(12));
-            card.setBackgroundColor(PANEL);
-            LinearLayout.LayoutParams cardParams = spaced();
-            savedContainer.addView(card, cardParams);
-
-            TextView value = body(shorten(link, 110));
-            value.setTextColor(Color.WHITE);
-            card.addView(value);
-
-            LinearLayout actions = new LinearLayout(this);
-            actions.setOrientation(LinearLayout.HORIZONTAL);
-            Button send = smallButton("Импорт");
-            send.setOnClickListener(v -> launchVpnChooser(link));
-            Button remove = smallButton("Удалить");
-            remove.setOnClickListener(v -> removeLink(link));
-            actions.addView(send, new LinearLayout.LayoutParams(0, dp(44), 1));
-            actions.addView(remove, new LinearLayout.LayoutParams(0, dp(44), 1));
-            card.addView(actions);
-        }
-    }
-
-    private void launchVpnChooser(String link) {
-        try {
-            Intent intent;
-            if (link.toLowerCase().startsWith("happ://")) {
-                intent = new Intent(Intent.ACTION_VIEW, Uri.parse(link));
-            } else {
-                intent = new Intent(Intent.ACTION_SEND);
-                intent.setType("text/plain");
-                intent.putExtra(Intent.EXTRA_TEXT, link);
+    private void startScan() {
+        scanButton.setEnabled(false);
+        setStatus("Поиск запущен. Проверяем несколько запросов и найденные публичные Telegram-страницы…");
+        worker.execute(() -> {
+            LinkedHashSet<String> batch = new LinkedHashSet<>();
+            LinkedHashSet<String> channels = new LinkedHashSet<>();
+            String[] queries = {
+                "site:t.me/s happ://add VPN",
+                "site:t.me/s vless:// subscription",
+                "site:t.me/s vmess:// VPN",
+                "site:t.me/s trojan:// OR ss:// VPN",
+                "HAPP VPN подписка Telegram публичный канал"
+            };
+            for (String query : queries) {
+                if (Thread.currentThread().isInterrupted()) break;
+                try {
+                    String html = get("https://html.duckduckgo.com/html/?q=" + URLEncoder.encode(query, "UTF-8"), 12000);
+                    collectConfigs(html, batch);
+                    Matcher tm = TELEGRAM.matcher(html);
+                    while (tm.find()) channels.add(tm.group(1));
+                } catch (Exception ignored) { }
+                publishStatus("Идёт поиск: проверено запросов " + (batch.size() + channels.size()) + "…");
             }
-            startActivity(Intent.createChooser(intent, "Выбрать VPN-приложение"));
-            setStatus("Выбери VPN-клиент. Если его нет в списке, попробуй открыть ссылку напрямую из установленного клиента.");
-        } catch (Exception e) {
-            setStatus("Не удалось передать ссылку: " + e.getMessage());
-        }
-    }
-
-    private void checkHttpLink(String link) {
-        executor.execute(() -> {
-            HttpURLConnection connection = null;
-            try {
-                connection = (HttpURLConnection) new URL(link).openConnection();
-                connection.setRequestMethod("GET");
-                connection.setConnectTimeout(8000);
-                connection.setReadTimeout(8000);
-                connection.setInstanceFollowRedirects(true);
-                connection.setRequestProperty("User-Agent", "HAPP-Finder/2.0");
-                int code = connection.getResponseCode();
-                runOnUiThread(() -> setStatus("HTTP-проверка ссылки: ответ сервера " + code + ". Это проверка доступности, а не гарантия работоспособности VPN."));
-            } catch (Exception e) {
-                runOnUiThread(() -> setStatus("Не удалось проверить ссылку: " + e.getMessage()));
-            } finally {
-                if (connection != null) connection.disconnect();
+            int checked = 0;
+            for (String channel : channels) {
+                if (Thread.currentThread().isInterrupted()) break;
+                if (checked++ >= 35) break;
+                try {
+                    String html = get("https://t.me/s/" + channel, 10000);
+                    collectConfigs(html, batch);
+                    collectSubscriptionWebLinks(html, batch);
+                } catch (Exception ignored) { }
             }
+            synchronized (found) {
+                found.addAll(batch);
+                prefs.edit().putStringSet(SAVED, new LinkedHashSet<>(found)).apply();
+            }
+            runOnUiThread(() -> {
+                scanButton.setEnabled(true);
+                renderResults();
+                setStatus(batch.isEmpty()
+                    ? "Поиск завершён: подходящих ссылок не найдено. Попробуй позже — поисковые индексы обновляются не мгновенно."
+                    : "Поиск завершён. Найдено новых ссылок: " + batch.size() + ". Всего в списке: " + found.size() + ".");
+            });
         });
     }
 
-    private boolean isHttp(String link) {
-        return link.startsWith("http://") || link.startsWith("https://");
+    private void collectConfigs(String source, Set<String> out) {
+        String decoded = htmlDecode(source);
+        Matcher m = CONFIG.matcher(decoded);
+        while (m.find()) out.add(trimLink(m.group()));
     }
 
-    private String shorten(String value, int max) {
-        if (value.length() <= max) return value;
-        return value.substring(0, max - 1) + "…";
+    private void collectSubscriptionWebLinks(String source, Set<String> out) {
+        String decoded = htmlDecode(source);
+        Matcher m = WEB.matcher(decoded);
+        while (m.find()) {
+            String link = trimLink(m.group());
+            String lower = link.toLowerCase();
+            if (lower.contains("t.me/") || lower.contains("telegram.me/") ||
+                lower.contains("google.com/") || lower.contains("duckduckgo.com/") ||
+                lower.contains("youtube.com/") || lower.contains("youtu.be/")) continue;
+            if (lower.contains("subscribe") || lower.contains("subscription") ||
+                lower.contains("sub/") || lower.contains("config") || lower.contains("vpn") ||
+                lower.contains("profile") || lower.contains("api/")) out.add(link);
+        }
     }
 
-    private void setStatus(String message) {
-        if (status != null) status.setText(message);
+    private String get(String address, int timeout) throws Exception {
+        HttpURLConnection c = (HttpURLConnection) new URL(address).openConnection();
+        c.setRequestMethod("GET");
+        c.setConnectTimeout(timeout);
+        c.setReadTimeout(timeout);
+        c.setInstanceFollowRedirects(true);
+        c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/131 Mobile Safari/537.36");
+        c.setRequestProperty("Accept", "text/html,text/plain,*/*");
+        try {
+            int code = c.getResponseCode();
+            InputStream stream = code >= 400 ? c.getErrorStream() : c.getInputStream();
+            if (stream == null) return "";
+            BufferedReader reader = new BufferedReader(new InputStreamReader(stream, "UTF-8"));
+            StringBuilder b = new StringBuilder();
+            String line;
+            while ((line = reader.readLine()) != null && b.length() < 1500000) b.append(line).append('\n');
+            reader.close();
+            return b.toString();
+        } finally { c.disconnect(); }
     }
 
-    private TextView sectionTitle(String value) {
-        TextView view = new TextView(this);
-        view.setText(value);
-        view.setTextColor(Color.WHITE);
-        view.setTextSize(18);
-        view.setPadding(0, dp(5), 0, dp(8));
-        return view;
+    private String htmlDecode(String value) {
+        return value.replace("&amp;", "&").replace("&#x3A;", ":").replace("&#58;", ":")
+            .replace("&quot;", "\"").replace("&#39;", "'").replace("&lt;", "<").replace("&gt;", ">");
     }
 
-    private TextView body(String value) {
-        TextView view = new TextView(this);
-        view.setText(value);
-        view.setTextColor(Color.LTGRAY);
-        view.setTextSize(13);
-        view.setLineSpacing(dp(2), 1f);
-        return view;
+    private String trimLink(String value) {
+        return value.replaceAll("[),.;!?]+$", "");
     }
 
-    private Button primaryButton(String value) {
-        Button button = new Button(this);
-        button.setText(value);
-        button.setTextColor(Color.WHITE);
-        button.setBackgroundTintList(android.content.res.ColorStateList.valueOf(ACCENT));
-        return button;
+    private void chooseTarget() {
+        List<ResolveInfo> apps = new ArrayList<>();
+        Intent send = new Intent(Intent.ACTION_SEND);
+        send.setType("text/plain");
+        for (ResolveInfo r : getPackageManager().queryIntentActivities(send, 0)) {
+            if (r.activityInfo != null && !r.activityInfo.packageName.equals(getPackageName())) addApp(apps, r);
+        }
+        Intent view = new Intent(Intent.ACTION_VIEW, Uri.parse("happ://add/"));
+        for (ResolveInfo r : getPackageManager().queryIntentActivities(view, 0)) {
+            if (r.activityInfo != null && !r.activityInfo.packageName.equals(getPackageName())) addApp(apps, r);
+        }
+        if (apps.isEmpty()) {
+            setStatus("Не найдено установленных приложений, принимающих ссылки. Установи совместимый VPN-клиент, например HAPP, v2rayNG или NekoBox.");
+            return;
+        }
+        CharSequence[] labels = new CharSequence[apps.size()];
+        for (int i = 0; i < apps.size(); i++) labels[i] = apps.get(i).loadLabel(getPackageManager());
+        new AlertDialog.Builder(this).setTitle("Выбери VPN-приложение")
+            .setItems(labels, (dialog, which) -> importAllTo(apps.get(which).activityInfo.packageName))
+            .setNegativeButton("Отмена", null).show();
     }
 
-    private Button secondaryButton(String value) {
-        Button button = new Button(this);
-        button.setText(value);
-        button.setTextColor(Color.WHITE);
-        button.setBackgroundTintList(android.content.res.ColorStateList.valueOf(Color.rgb(54, 68, 91)));
-        return button;
+    private void addApp(List<ResolveInfo> list, ResolveInfo candidate) {
+        for (ResolveInfo item : list) {
+            if (item.activityInfo.packageName.equals(candidate.activityInfo.packageName)) return;
+        }
+        list.add(candidate);
     }
 
-    private Button smallButton(String value) {
-        Button button = new Button(this);
-        button.setText(value);
-        button.setTextSize(12);
-        button.setTextColor(Color.WHITE);
-        button.setBackgroundTintList(android.content.res.ColorStateList.valueOf(Color.rgb(54, 68, 91)));
-        return button;
+    private void importAllTo(String packageName) {
+        List<String> snapshot;
+        synchronized (found) { snapshot = new ArrayList<>(found); }
+        if (snapshot.isEmpty()) {
+            setStatus("Список пуст. Сначала запусти автоматический поиск.");
+            return;
+        }
+        int sent = 0;
+        for (String link : snapshot) {
+            try {
+                Intent intent;
+                if (link.toLowerCase().startsWith("happ://") || link.matches("(?i)^(vless|vmess|trojan|ss|socks)://.*")) {
+                    intent = new Intent(Intent.ACTION_VIEW, Uri.parse(link));
+                } else {
+                    intent = new Intent(Intent.ACTION_SEND);
+                    intent.setType("text/plain");
+                    intent.putExtra(Intent.EXTRA_TEXT, link);
+                }
+                intent.setPackage(packageName);
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                if (intent.resolveActivity(getPackageManager()) != null) {
+                    startActivity(intent);
+                    sent++;
+                }
+            } catch (Exception ignored) { }
+        }
+        setStatus("Передано ссылок: " + sent + " из " + snapshot.size() + ". Клиент может требовать подтверждение для каждого импорта; поддержка зависит от его форматов.");
+    }
+
+    private void handleIncoming(Intent intent) {
+        if (intent == null) return;
+        String value = intent.getStringExtra(Intent.EXTRA_TEXT);
+        if (value == null && intent.getData() != null) value = intent.getData().toString();
+        if (value == null) return;
+        Matcher m = CONFIG.matcher(value);
+        if (m.find()) {
+            synchronized (found) {
+                found.add(trimLink(m.group()));
+                prefs.edit().putStringSet(SAVED, new LinkedHashSet<>(found)).apply();
+            }
+            renderResults();
+            setStatus("Ссылка получена и сохранена.");
+        }
+    }
+
+    private void renderResults() {
+        if (results == null) return;
+        results.removeAllViews();
+        List<String> list;
+        synchronized (found) { list = new ArrayList<>(found); }
+        Collections.sort(list);
+        if (list.isEmpty()) {
+            results.addView(text("Пока ничего не найдено. Запусти автоматический поиск.", 13, Color.LTGRAY, false));
+            return;
+        }
+        for (String link : list) {
+            TextView item = text(link, 12, Color.WHITE, false);
+            item.setPadding(dp(12), dp(12), dp(12), dp(12));
+            item.setBackgroundColor(PANEL);
+            LinearLayout.LayoutParams p = spaced();
+            results.addView(item, p);
+        }
+    }
+
+    private void publishStatus(String value) {
+        runOnUiThread(() -> setStatus(value));
+    }
+
+    private void setStatus(String value) {
+        if (status != null) status.setText(value);
+    }
+
+    private TextView text(String value, int size, int color, boolean bold) {
+        TextView t = new TextView(this);
+        t.setText(value);
+        t.setTextSize(size);
+        t.setTextColor(color);
+        if (bold) t.setTypeface(null, android.graphics.Typeface.BOLD);
+        t.setLineSpacing(dp(2), 1f);
+        return t;
+    }
+
+    private Button button(String value, boolean primary) {
+        Button b = new Button(this);
+        b.setText(value);
+        b.setTextColor(Color.WHITE);
+        b.setAllCaps(false);
+        b.setBackgroundTintList(android.content.res.ColorStateList.valueOf(primary ? ACCENT : Color.rgb(48, 65, 91)));
+        return b;
     }
 
     private LinearLayout.LayoutParams spaced() {
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
-        params.setMargins(0, dp(7), 0, dp(7));
-        return params;
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2);
+        p.setMargins(0, dp(7), 0, dp(7));
+        return p;
     }
 
     private int dp(int value) {
