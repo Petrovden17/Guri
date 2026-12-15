@@ -1,11 +1,22 @@
-# Guri — Crane Remote
+# HAPP Finder
 
-Отдельный Android-проект для проверки наличия ИК-передатчика и отправки короткого тестового ИК-импульса.
+Android 9+ application for collecting VPN subscription links and handing them to an installed compatible VPN client.
 
-> Это тестовый проект, не пульт управления кран-балкой. Все кнопки отправляют один и тот же тестовый сигнал; команды движения не реализованы. Кнопка STOP в приложении не является аварийным остановом.
+## Current MVP
 
-## Сборка APK
+- Accepts subscription links shared from Telegram, browsers, and other apps.
+- Accepts HAPP, VLESS, VMess, Trojan, Shadowsocks, SOCKS, HTTP and HTTPS links.
+- Keeps an on-device list of saved links.
+- Opens the Android app chooser so the user can select an installed VPN client that supports the link.
+- Provides a public-web search shortcut for discovering Telegram posts that contain VPN subscription links.
+- Downloads HTTP(S) subscription content for a basic reachability check before import.
 
-GitHub Actions автоматически собирает debug APK при каждом push в `main` или вручную через Actions. APK доступен в артефактах workflow.
+## Important limitations
 
-Откройте проект в Android Studio или запустите workflow **Build Android APK**.
+Telegram does not provide an unrestricted anonymous API for automatically searching every public channel. Full automated Telegram discovery requires a Telegram client/API integration, user authorization, rate-limit handling, and compliance with Telegram's terms. The current search shortcut uses public web search and is not a background crawler.
+
+VPN clients do not share one universal import interface. The app uses Android share/open intents; successful import depends on the selected VPN client and supported link format. The app does not silently enable a VPN. The user confirms import and connection in the VPN client.
+
+## Build
+
+GitHub Actions builds a debug APK on every push to main and on manual workflow dispatch. Download the HAPP-Finder-debug-apk artifact from the workflow run.
