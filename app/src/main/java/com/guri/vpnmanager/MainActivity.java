@@ -42,7 +42,7 @@ public class MainActivity extends Activity {
     private static final Pattern WEB = Pattern.compile("https?://[^\\s\\\"'<>]+", Pattern.CASE_INSENSITIVE);
     private static final String CHANNEL = "PROXY_ZAWR";
     private static final long START_POST = 7099L;
-    private static final Pattern POST_ID = Pattern.compile("data-post=[\\\"']PROXY_ZAWR/(\\\\d+)[\\\"']", Pattern.CASE_INSENSITIVE);
+    private static final Pattern POST_ID = Pattern.compile("data-post=[\\\"']PROXY_ZAWR/(\\d+)[\\\"']", Pattern.CASE_INSENSITIVE);
     private static final Pattern MESSAGE_TEXT = Pattern.compile("(?is)<div[^>]*class=[\\\"'][^\\\"']*tgme_widget_message_text[^\\\"']*[\\\"'][^>]*>(.*?)</div>");
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
@@ -157,11 +157,12 @@ public class MainActivity extends Activity {
             }
             final boolean reached = reachedStartPost;
             final long oldest = oldestSeen;
+            final int pagesChecked = pages;
             runOnUiThread(() -> {
                 scanButton.setEnabled(true);
                 renderResults();
                 if (batch.isEmpty()) {
-                    setStatus("В канале @" + CHANNEL + " ссылки подписок не обнаружены. Проверено страниц: " + pages
+                    setStatus("В канале @" + CHANNEL + " ссылки подписок не обнаружены. Проверено страниц: " + pagesChecked
                         + (oldest == Long.MAX_VALUE ? "." : ", самая старая публикация на проверенных страницах: " + oldest + ".")
                         + " Возможно, Telegram ограничил доступ к странице или в сообщениях нет открытых ссылок.");
                 } else {
