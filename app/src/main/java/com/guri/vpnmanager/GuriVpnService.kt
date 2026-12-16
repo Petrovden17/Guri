@@ -15,7 +15,6 @@ import io.nekohasekai.libbox.BridgeSession
 import io.nekohasekai.libbox.CommandServer
 import io.nekohasekai.libbox.CommandServerHandler
 import io.nekohasekai.libbox.ConnectionOwner
-import io.nekohasekai.libbox.DNSModeDisabled
 import io.nekohasekai.libbox.InterfaceUpdateListener
 import io.nekohasekai.libbox.Libbox
 import io.nekohasekai.libbox.LocalDNSTransport
@@ -103,8 +102,8 @@ class GuriVpnService : VpnService(), PlatformInterface, CommandServerHandler {
             logMaxLines = 2000
             debug = true
             crashReportSource = "Guri"
-            appVersion = "7"
-            appMarketingVersion = "6.0.0"
+            appVersion = "8"
+            appMarketingVersion = "6.1.0"
         }
         Libbox.setup(options)
         libboxInitialized = true
@@ -129,24 +128,21 @@ class GuriVpnService : VpnService(), PlatformInterface, CommandServerHandler {
         if (options.autoRoute) {
             // Android must be given sing-box's internal DNS endpoint. Without this,
             // app-level lookups (e.g. t.me) use the underlying network and fail.
-            if (options.dnsMode != DNSModeDisabled) {
-                val dns = options.dnsServerAddress
-                val dnsAddresses = mutableListOf<String>()
-                while (dns.hasNext()) {
-                    val address = dns.next()
-                    if (address.isNotBlank()) dnsAddresses.add(address)
-                }
-                if (dnsAddresses.isEmpty()) {
-                    // TUN address is 172.19.0.1/30; sing-box's paired DNS endpoint.
-                    dnsAddresses.add("172.19.0.2")
-                    Log.w(TAG, "libbox returned no DNS address; using TUN DNS fallback 172.19.0.2")
-                }
-                dnsAddresses.forEach { address ->
-                    Log.i(TAG, "Registering VPN DNS server: $address")
-                    builder.addDnsServer(address)
-                }
-            } else {
-                Log.e(TAG, "sing-box reports DNS mode disabled; Telegram domain lookups will not work")
+            // Always register DNS servers supplied by libbox. The bundled 1.14.9
+            // API does not expose DNSModeDisabled as a Kotlin symbol.
+            val dns = options.dnsServerAddress
+            val dnsAddresses = mutableListOf<String>()
+            while (dns.hasNext()) {
+                val address = dns.next()
+                if (address.isNotBlank()) dnsAddresses.add(address)
+            }
+            if (dnsAddresses.isEmpty()) {
+                dnsAddresses.add("172.19.0.2")
+                Log.w(TAG, "libbox returned no DNS address; using TUN DNS fallback 172.19.0.2")
+            }
+            dnsAddresses.forEach { address ->
+                Log.i(TAG, "Registering VPN DNS server: $address")
+                builder.addDnsServer(address)
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 val r4 = options.inet4RouteAddress
