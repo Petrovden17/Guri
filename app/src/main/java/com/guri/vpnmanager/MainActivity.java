@@ -53,6 +53,8 @@ public class MainActivity extends Activity {
     private static final Pattern CONFIG = Pattern.compile("(?i)(happ://add/[^\\s\\\"'<>]+|vless://[^\\s\\\"'<>]+|vmess://[^\\s\\\"'<>]+|trojan://[^\\s\\\"'<>]+|ss://[^\\s\\\"'<>]+|socks://[^\\s\\\"'<>]+)");
     private static final Pattern WEB = Pattern.compile("https?://[^\\s\\\"'<>]+", Pattern.CASE_INSENSITIVE);
     private static final String CHANNEL = "PROXY_ZAWR";
+    private static final String PUBLIC_VLESS_FEED = "https://raw.githubusercontent.com/Au1rxx/free-vpn-subscriptions/main/output/v2ray-base64.txt";
+    private static final int MAX_VLESS_NODES = 30;
     private static final long START_POST = 7099L;
     private static final Pattern POST_ID = Pattern.compile("(?i)PROXY_ZAWR/(\\d+)");
     private static final Pattern MESSAGE_TEXT = Pattern.compile("(?is)<div[^>]*class=[\\\"'][^\\\"']*tgme_widget_message_text[^\\\"']*[\\\"'][^>]*>(.*?)</div>");
@@ -136,7 +138,37 @@ public class MainActivity extends Activity {
         setContentView(scroll);
     }
 
-    private void startScan() {
+        private void verifyTunnelThenScan() {
+        worker.execute(() -> {
+            String problem = "нет ответа";
+            for (int attempt = 1; attempt <= 4; attempt++) {
+                HttpURLConnection c = null;
+                try {
+                    Thread.sleep(attempt == 1 ? 12000 : 5000);
+                    c = (HttpURLConnection) new URL("https://www.gstatic.com/generate_204").openConnection();
+                    c.setConnectTimeout(10000);
+                    c.setReadTimeout(10000);
+                    c.setInstanceFollowRedirects(false);
+                    int code = c.getResponseCode();
+                    if (code == 204 || (code >= 200 && code < 300)) {
+                        runOnUiThread(() -> {
+                            setStatus("Проверка пройдена: VPN-сервер передаёт трафик. Ищу подписки в Telegram…");
+                            startScan();
+                        });
+                        return;
+                    }
+                    problem = "HTTP " + code;
+                } catch (Exception e) {
+                    problem = e.getClass().getSimpleName() + ": " + e.getMessage();
+                } finally { if (c != null) c.disconnect(); }
+            }
+            final String detail = problem;
+            runOnUiThread(() -> setStatus("Туннель создан, но проверка выхода в интернет не пройдена (" + detail +
+                "). Автовыбор продолжит проверять серверы; повтори проверку после смены узла."));
+        });
+    }
+
+private void startScan() {
         if (!vpnConnected) {
             setStatus("Сначала подключи встроенный VPN. Поиск Telegram без туннеля не запускается.");
             connectBuiltInVpn();
@@ -296,8 +328,8 @@ public class MainActivity extends Activity {
             if ("connected".equals(state)) {
                 vpnConnected = true;
                 vpnButton.setText("ОТКЛЮЧИТЬ ВСТРОЕННЫЙ VPN");
-                setStatus("Встроенный VPN подключён. Начинаю поиск в Telegram через туннель…");
-                startScan();
+                setStatus("VPN-туннель запущен. Проверяю выход в интернет через выбранный сервер…");
+                verifyTunnelThenScan();
             } else if ("error".equals(state)) {
                 vpnConnected = false;
                 vpnButton.setText("ПОДКЛЮЧИТЬ ВСТРОЕННЫЙ VPN");
@@ -323,12 +355,51 @@ public class MainActivity extends Activity {
             startService(stop);
             return;
         }
-        String vless = prefs.getString(VLESS_PREF, "");
-        if (vless.isEmpty()) {
-            showVlessImportDialog();
-        } else {
-            requestVpnPermission(vless);
-        }
+        prepareServerPoolAndConnect();
+    }
+
+    private void prepareServerPoolAndConnect() {
+        vpnButton.setEnabled(false);
+        setStatus("Загружаю пул VPN-серверов и подготавливаю автоматический выбор…");
+        worker.execute(() -> {
+            List<String> nodes = new ArrayList<>();
+            String own = prefs.getString(VLESS_PREF, "").trim();
+            if (!own.isEmpty()) nodes.add(own);
+            String feedError = null;
+            try {
+                String encoded = get(PUBLIC_VLESS_FEED, 25000).replaceAll("\\s+", "");
+                byte[] decoded = android.util.Base64.decode(encoded, android.util.Base64.DEFAULT);
+                String feed = new String(decoded, java.nio.charset.StandardCharsets.UTF_8);
+                Matcher matcher = CONFIG.matcher(feed);
+                while (matcher.find() && nodes.size() < MAX_VLESS_NODES) {
+                    String link = trimLink(matcher.group());
+                    if (link.regionMatches(true, 0, "vless://", 0, 8) && !nodes.contains(link)) nodes.add(link);
+                }
+            } catch (Exception e) { feedError = e.getMessage(); }
+            if (nodes.isEmpty()) {
+                final String error = feedError;
+                runOnUiThread(() -> {
+                    vpnButton.setEnabled(true);
+                    setStatus("Не удалось загрузить публичный пул серверов" +
+                        (error == null ? "." : ": " + error) + " Проверь интернет или добавь свою VLESS-ссылку.");
+                    showVlessImportDialog();
+                });
+                return;
+            }
+            try {
+                String config = buildSingBoxConfig(nodes);
+                runOnUiThread(() -> {
+                    vpnButton.setEnabled(true);
+                    setStatus("Подготовлено серверов: " + nodes.size() + ". Запускаю sing-box и проверку доступности…");
+                    requestVpnPermissionForConfig(config);
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    vpnButton.setEnabled(true);
+                    setStatus("Не удалось подготовить пул серверов: " + e.getMessage());
+                });
+            }
+        });
     }
 
     private void showVlessImportDialog() {
@@ -355,21 +426,18 @@ public class MainActivity extends Activity {
                     return;
                 }
                 prefs.edit().putString(VLESS_PREF, value).apply();
-                requestVpnPermission(value);
+                prepareServerPoolAndConnect();
             })
             .setNegativeButton("Отмена", null).show();
     }
 
-    private void requestVpnPermission(String vless) {
+    private void requestVpnPermissionForConfig(String config) {
         try {
-            String config = buildSingBoxConfig(vless);
             Intent prepare = VpnService.prepare(this);
             pendingVlessUri = config;
             if (prepare != null) startActivityForResult(prepare, VPN_REQUEST);
             else startVpnService(config);
-        } catch (Exception e) {
-            setStatus("Ошибка конфигурации VLESS: " + e.getMessage());
-        }
+        } catch (Exception e) { setStatus("Ошибка запуска VPN: " + e.getMessage()); }
     }
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
@@ -391,42 +459,99 @@ public class MainActivity extends Activity {
         setStatus("Запускаем sing-box и подключаемся к стартовому VLESS-серверу…");
     }
 
-    private String buildSingBoxConfig(String raw) throws Exception {
-        Uri uri = Uri.parse(raw.trim());
-        if (!"vless".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null || uri.getPort() <= 0)
-            throw new IllegalArgumentException("Неверная VLESS-ссылка");
-        String uuid = uri.getUserInfo();
-        if (uuid == null || uuid.isEmpty()) throw new IllegalArgumentException("В ссылке отсутствует UUID");
-        String transport = uri.getQueryParameter("type");
-        String security = uri.getQueryParameter("security");
-        if (transport == null) transport = "tcp";
-        if (!"grpc".equalsIgnoreCase(transport))
-            throw new IllegalArgumentException("Пока поддерживается стартовый транспорт gRPC");
-        String serviceName = uri.getQueryParameter("serviceName");
-        if (serviceName == null) serviceName = "";
-        JSONObject outbound = new JSONObject()
-            .put("type", "vless").put("tag", "proxy")
-            .put("server", uri.getHost()).put("server_port", uri.getPort())
-            .put("uuid", uuid)
-            .put("transport", new JSONObject().put("type", "grpc").put("service_name", serviceName))
-            .put("tls", new JSONObject().put("enabled", security != null && !security.equalsIgnoreCase("none")));
-        String sni = uri.getQueryParameter("sni");
-        if (sni != null && !sni.isEmpty() && outbound.getJSONObject("tls").optBoolean("enabled"))
-            outbound.getJSONObject("tls").put("server_name", sni);
-        JSONArray outbounds = new JSONArray().put(outbound).put(new JSONObject().put("type", "direct").put("tag", "direct"));
+    private String buildSingBoxConfig(List<String> rawLinks) throws Exception {
+        JSONArray tags = new JSONArray();
+        JSONArray outbounds = new JSONArray();
+        int index = 0;
+        for (String raw : rawLinks) {
+            try {
+                JSONObject node = buildVlessOutbound(raw, index);
+                if (node != null) {
+                    tags.put(node.getString("tag"));
+                    outbounds.put(node);
+                    index++;
+                }
+            } catch (Exception e) {
+                android.util.Log.w("GuriVPN", "Skip unsupported VLESS node: " + e.getMessage());
+            }
+            if (index >= MAX_VLESS_NODES) break;
+        }
+        if (index == 0) throw new IllegalArgumentException("В пуле нет поддерживаемых VLESS-серверов");
+        outbounds.put(new JSONObject().put("type", "urltest").put("tag", "auto")
+            .put("outbounds", tags).put("url", "https://www.gstatic.com/generate_204")
+            .put("interval", "10s").put("tolerance", 50).put("interrupt_exist_connections", true));
+        outbounds.put(new JSONObject().put("type", "direct").put("tag", "direct"));
         JSONObject tun = new JSONObject().put("type", "tun").put("tag", "tun-in")
             .put("address", new JSONArray().put("172.19.0.1/30").put("fdfe:dcba:9876::1/126"))
             .put("auto_route", true).put("mtu", 1500);
         JSONObject dns = new JSONObject().put("servers", new JSONArray().put(
             new JSONObject().put("type", "udp").put("tag", "remote-dns")
-                .put("server", "1.1.1.1").put("server_port", 53).put("detour", "proxy")
+                .put("server", "1.1.1.1").put("server_port", 53).put("detour", "auto")
         )).put("final", "remote-dns");
         JSONObject route = new JSONObject()
             .put("rules", new JSONArray().put(new JSONObject().put("port", 53).put("action", "hijack-dns")))
-            .put("auto_detect_interface", true).put("final", "proxy");
+            .put("auto_detect_interface", true).put("final", "auto");
         return new JSONObject().put("log", new JSONObject().put("level", "info"))
             .put("dns", dns).put("inbounds", new JSONArray().put(tun))
             .put("outbounds", outbounds).put("route", route).toString();
+    }
+
+    private JSONObject buildVlessOutbound(String raw, int index) throws Exception {
+        Uri uri = Uri.parse(raw.trim());
+        if (!"vless".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null || uri.getPort() <= 0) return null;
+        String uuid = uri.getUserInfo();
+        if (uuid == null || uuid.isEmpty()) return null;
+        String transport = uri.getQueryParameter("type");
+        if (transport == null || transport.isEmpty()) transport = "tcp";
+        transport = transport.toLowerCase(java.util.Locale.ROOT);
+        JSONObject outbound = new JSONObject().put("type", "vless").put("tag", "vless-" + index)
+            .put("server", uri.getHost()).put("server_port", uri.getPort()).put("uuid", uuid);
+        String flow = uri.getQueryParameter("flow");
+        if (flow != null && !flow.isEmpty()) outbound.put("flow", flow);
+        if ("grpc".equals(transport)) {
+            String service = uri.getQueryParameter("serviceName");
+            if (service == null) service = uri.getQueryParameter("service_name");
+            JSONObject grpc = new JSONObject().put("type", "grpc");
+            if (service != null && !service.isEmpty()) grpc.put("service_name", service);
+            outbound.put("transport", grpc);
+        } else if ("ws".equals(transport)) {
+            JSONObject ws = new JSONObject().put("type", "ws");
+            String path = uri.getQueryParameter("path");
+            if (path != null && !path.isEmpty()) ws.put("path", path);
+            String host = uri.getQueryParameter("host");
+            if (host != null && !host.isEmpty()) ws.put("headers", new JSONObject().put("Host", host));
+            outbound.put("transport", ws);
+        } else if ("httpupgrade".equals(transport) || "http-upgrade".equals(transport)) {
+            JSONObject up = new JSONObject().put("type", "httpupgrade");
+            String path = uri.getQueryParameter("path");
+            if (path != null && !path.isEmpty()) up.put("path", path);
+            String host = uri.getQueryParameter("host");
+            if (host != null && !host.isEmpty()) up.put("host", host);
+            outbound.put("transport", up);
+        } else if (!"tcp".equals(transport) && !"raw".equals(transport)) return null;
+
+        String security = uri.getQueryParameter("security");
+        if (security == null) security = "none";
+        if ("reality".equalsIgnoreCase(security) || "tls".equalsIgnoreCase(security)) {
+            JSONObject tls = new JSONObject().put("enabled", true);
+            String sni = uri.getQueryParameter("sni");
+            if (sni != null && !sni.isEmpty()) tls.put("server_name", sni);
+            String fp = uri.getQueryParameter("fp");
+            if (fp != null && !fp.isEmpty()) tls.put("utls", new JSONObject().put("enabled", true).put("fingerprint", fp));
+            if ("reality".equalsIgnoreCase(security)) {
+                String pbk = uri.getQueryParameter("pbk");
+                if (pbk == null || pbk.isEmpty()) return null;
+                JSONObject reality = new JSONObject().put("enabled", true).put("public_key", pbk);
+                String sid = uri.getQueryParameter("sid");
+                if (sid != null && !sid.isEmpty()) reality.put("short_id", sid);
+                tls.put("reality", reality);
+            } else {
+                String insecure = uri.getQueryParameter("allowInsecure");
+                if ("1".equals(insecure) || "true".equalsIgnoreCase(insecure)) tls.put("insecure", true);
+            }
+            outbound.put("tls", tls);
+        } else if (!"none".equalsIgnoreCase(security)) return null;
+        return outbound;
     }
 
     private void chooseTarget() {
