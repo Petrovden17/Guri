@@ -182,7 +182,7 @@ public class MainActivity extends Activity {
                     pages = 1;
                 }
                 if (page == null && batch.isEmpty()) {
-                    problem = "Не удалось получить публичную ленту Telegram. " + details.toString().trim()
+                    problem = "Не удалось получить исходную публикацию и публичную ленту Telegram. " + details.toString().trim()
                         + "Проверь, что GURI не исключён из списка приложений твоего VPN.";
                 } else {
                     while (page != null && pages < 250 && oldestSeen > SOURCE_POST_ID
@@ -258,7 +258,7 @@ public class MainActivity extends Activity {
     private boolean hasTelegramPost(String html, long postId) {
         String decoded = htmlDecode(html);
         return decoded.contains(CHANNEL + "/" + postId)
-            && (decoded.contains("tgme_widget_message") || decoded.contains("tgme_page"));
+            && decoded.contains("tgme_widget_message");
     }
 
     private long findOldestPostId(String html) {
@@ -343,7 +343,7 @@ public class MainActivity extends Activity {
         c.setConnectTimeout(timeout);
         c.setReadTimeout(timeout);
         c.setInstanceFollowRedirects(true);
-        c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/131 Mobile Safari/537.36");
+        c.setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
         c.setRequestProperty("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");\n        c.setRequestProperty("Accept-Language", "en-US,en;q=0.9,ru;q=0.8");
         try {
             int code = c.getResponseCode();
