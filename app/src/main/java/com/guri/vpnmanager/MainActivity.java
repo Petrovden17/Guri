@@ -146,31 +146,42 @@ public class MainActivity extends Activity {
 
         private void verifyTunnelThenScan() {
         worker.execute(() -> {
-            String problem = "нет ответа";
-            for (int attempt = 1; attempt <= 4; attempt++) {
+            String problem = "Telegram не ответил";
+            // urltest checks the same Telegram host, so unhealthy routes are removed
+            // and sing-box can select another VLESS outbound from the pool.
+            for (int attempt = 1; attempt <= 6; attempt++) {
                 HttpURLConnection c = null;
                 try {
-                    Thread.sleep(attempt == 1 ? 12000 : 5000);
-                    c = (HttpURLConnection) new URL("https://www.gstatic.com/generate_204").openConnection();
-                    c.setConnectTimeout(10000);
-                    c.setReadTimeout(10000);
-                    c.setInstanceFollowRedirects(false);
+                    Thread.sleep(attempt == 1 ? 8000 : 10000);
+                    c = (HttpURLConnection) new URL("https://t.me/PROXY_ZAWR/7099").openConnection();
+                    c.setConnectTimeout(12000);
+                    c.setReadTimeout(12000);
+                    c.setInstanceFollowRedirects(true);
+                    c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/131 Mobile Safari/537.36");
                     int code = c.getResponseCode();
-                    if (code == 204 || (code >= 200 && code < 300)) {
+                    // Telegram may redirect the public post URL; any HTTP response proves
+                    // DNS, TLS and the selected VPN route reached Telegram's edge.
+                    if (code >= 200 && code < 500) {
                         runOnUiThread(() -> {
-                            setStatus("Проверка пройдена: VPN-сервер передаёт трафик. Ищу подписки в Telegram…");
+                            setStatus("Проверка пройдена: Telegram доступен через VPN. Ищу подписки в канале…");
                             startScan();
                         });
                         return;
                     }
-                    problem = "HTTP " + code;
+                    problem = "Telegram вернул HTTP " + code;
                 } catch (Exception e) {
                     problem = e.getClass().getSimpleName() + ": " + e.getMessage();
-                } finally { if (c != null) c.disconnect(); }
+                } finally {
+                    if (c != null) c.disconnect();
+                }
+                final int currentAttempt = attempt;
+                final String currentProblem = problem;
+                publishStatus("Telegram пока недоступен (" + currentAttempt + "/6): " + currentProblem
+                    + ". Проверяю другие VPN-маршруты…");
             }
             final String detail = problem;
-            runOnUiThread(() -> setStatus("Туннель создан, но проверка выхода в интернет не пройдена (" + detail +
-                "). Автовыбор продолжит проверять серверы; повтори проверку после смены узла."));
+            runOnUiThread(() -> setStatus("Не удалось достучаться до Telegram через доступные VPN-маршруты: "
+                + detail + ". Проверь подключение к интернету или обнови список серверов."));
         });
     }
 
@@ -509,16 +520,20 @@ private void startScan() {
             if (index >= MAX_VLESS_NODES) break;
         }
         if (index == 0) throw new IllegalArgumentException("В пуле нет поддерживаемых VLESS-серверов");
+        // Probe Telegram itself: a route is useful for GURI only if Telegram is reachable.
+        // urltest automatically switches between all configured VLESS outbounds on failures.
         outbounds.put(new JSONObject().put("type", "urltest").put("tag", "auto")
-            .put("outbounds", tags).put("url", "https://www.gstatic.com/generate_204")
-            .put("interval", "10s").put("tolerance", 50).put("interrupt_exist_connections", true));
+            .put("outbounds", tags).put("url", "https://telegram.org/")
+            .put("interval", "15s").put("tolerance", 100).put("interrupt_exist_connections", true));
         outbounds.put(new JSONObject().put("type", "direct").put("tag", "direct"));
         JSONObject tun = new JSONObject().put("type", "tun").put("tag", "tun-in")
             .put("address", new JSONArray().put("172.19.0.1/30").put("fdfe:dcba:9876::1/126"))
             .put("auto_route", true).put("mtu", 1500);
+        // DNS must not use the urltest group that itself needs DNS for Telegram probes.
+        // Resolve names through the physical network to avoid a DNS -> auto -> urltest loop.
         JSONObject dns = new JSONObject().put("servers", new JSONArray().put(
             new JSONObject().put("type", "udp").put("tag", "remote-dns")
-                .put("server", "1.1.1.1").put("server_port", 53).put("detour", "auto")
+                .put("server", "1.1.1.1").put("server_port", 53).put("detour", "direct")
         )).put("final", "remote-dns");
         JSONObject route = new JSONObject()
             .put("rules", new JSONArray().put(new JSONObject().put("port", 53).put("action", "hijack-dns")))
