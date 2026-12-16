@@ -102,8 +102,8 @@ class GuriVpnService : VpnService(), PlatformInterface, CommandServerHandler {
             logMaxLines = 2000
             debug = true
             crashReportSource = "Guri"
-            appVersion = "8"
-            appMarketingVersion = "6.1.0"
+            appVersion = "12"
+            appMarketingVersion = "6.2.3"
         }
         Libbox.setup(options)
         libboxInitialized = true
