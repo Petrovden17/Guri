@@ -119,64 +119,131 @@ public class MainActivity extends Activity {
 
     private void startScan() {
         scanButton.setEnabled(false);
-        setStatus("Открываем исходную ссылку https://t.me/PROXY_ZAWR/7099 и проверяем сообщения канала…");
+        setStatus("Открываем исходную ссылку " + TELEGRAM_SOURCE_URL + " через текущее подключение телефона…");
         worker.execute(() -> {
             LinkedHashSet<String> batch = new LinkedHashSet<>();
             int pages = 0;
             long oldestSeen = Long.MAX_VALUE;
-            String scanProblem = null;
+            String problem = null;
+            String lastEndpoint = "";
             try {
-                String sourcePage = get(TELEGRAM_SOURCE_URL, 15000);
-                collectTelegramMessages(sourcePage, batch);
-                String page = get("https://t.me/s/" + CHANNEL, 15000);
-                while (page != null && !page.isEmpty() && pages < 500 && oldestSeen > SOURCE_POST_ID && !Thread.currentThread().isInterrupted()) {
-                    pages++;
-                    collectTelegramMessages(page, batch);
-                    Matcher ids = POST_ID.matcher(page);
-                    long oldestOnPage = Long.MAX_VALUE;
-                    while (ids.find()) {
-                        try {
-                            long id = Long.parseLong(ids.group(1));
-                            if (id < oldestOnPage) oldestOnPage = id;
-                        } catch (NumberFormatException ignored) { }
+                String anchor = get(TELEGRAM_SOURCE_URL + "?embed=1&mode=tme", 20000);
+                collectTelegramMessages(anchor, batch);
+
+                String[] endpoints = {
+                    "https://t.me/s/" + CHANNEL,
+                    "https://telegram.me/s/" + CHANNEL,
+                    "https://t.me/s/" + CHANNEL + "?before=9999999999"
+                };
+                String page = null;
+                StringBuilder details = new StringBuilder();
+                for (String endpoint : endpoints) {
+                    lastEndpoint = endpoint;
+                    try {
+                        String candidate = get(endpoint, 20000);
+                        collectTelegramMessages(candidate, batch);
+                        if (findOldestPostId(candidate) != Long.MAX_VALUE) {
+                            page = candidate;
+                            break;
+                        }
+                        details.append(hostSummary(candidate)).append(" ");
+                    } catch (Exception ex) {
+                        details.append(ex.getMessage()).append(". ");
                     }
-                    if (oldestOnPage == Long.MAX_VALUE) {
-                        scanProblem = "Telegram ответил страницей, но номера публикаций @"+CHANNEL+" не найдены (размер ответа: "+page.length()+" символов). Возможно, вместо ленты пришла заглушка или страница ограничения. Поиск остановлен.";
-                        publishStatus(scanProblem);
-                        break;
-                    }
-                    oldestSeen = Math.min(oldestSeen, oldestOnPage);
-                    if (oldestOnPage <= SOURCE_POST_ID) break;
-                    publishStatus("Канал @" + CHANNEL + ": проверено страниц " + pages + ", найдено ссылок " + batch.size() + "…");
-                    page = get("https://t.me/s/" + CHANNEL + "?before=" + oldestOnPage, 15000);
                 }
-            } catch (Exception e) {
-                scanProblem = "Ошибка чтения Telegram: " + e.getMessage() + ". Проверь доступ к t.me.";
-                publishStatus(scanProblem);
+
+                if (page == null && batch.isEmpty()) {
+                    problem = "Не удалось получить публичную ленту Telegram. " + details.toString().trim()
+                        + "Проверь, что GURI не исключён из списка приложений твоего VPN.";
+                } else {
+                    while (page != null && pages < 250 && oldestSeen > SOURCE_POST_ID
+                            && !Thread.currentThread().isInterrupted()) {
+                        pages++;
+                        collectTelegramMessages(page, batch);
+                        long oldest = findOldestPostId(page);
+                        if (oldest == Long.MAX_VALUE) {
+                            problem = "Не удалось распознать номера сообщений в ответе Telegram. " + hostSummary(page);
+                            break;
+                        }
+                        oldestSeen = Math.min(oldestSeen, oldest);
+                        if (oldest <= SOURCE_POST_ID) break;
+                        String nextUrl = "https://t.me/s/" + CHANNEL + "?before=" + oldest;
+                        lastEndpoint = nextUrl;
+                        String next;
+                        try {
+                            next = get(nextUrl, 20000);
+                            if (findOldestPostId(next) == Long.MAX_VALUE) {
+                                next = get("https://telegram.me/s/" + CHANNEL + "?before=" + oldest, 20000);
+                            }
+                        } catch (Exception ex) {
+                            problem = "Ошибка загрузки следующей страницы: " + ex.getMessage();
+                            break;
+                        }
+                        if (findOldestPostId(next) == Long.MAX_VALUE) {
+                            problem = "Telegram перестал отдавать ленту при переходе к старым сообщениям. " + hostSummary(next);
+                            break;
+                        }
+                        page = next;
+                        publishStatus("Проверено страниц: " + pages + ". Найдено ссылок: " + batch.size() + "…");
+                    }
+                    if (pages >= 250 && oldestSeen > SOURCE_POST_ID) {
+                        problem = "Достигнут предел проверки 250 страниц. Запусти поиск ещё раз позже.";
+                    }
+                }
+            } catch (Exception ex) {
+                problem = "Ошибка чтения Telegram: " + ex.getMessage()
+                    + ". Проверь, что GURI проходит через твой внешний VPN.";
             }
 
             synchronized (found) {
                 found.addAll(batch);
                 prefs.edit().putStringSet(SAVED, new LinkedHashSet<>(found)).apply();
             }
-            final long oldest = oldestSeen;
-            final int pagesChecked = pages;
-            final String problemForUi = scanProblem;
+            final long oldestResult = oldestSeen;
+            final int checked = pages;
+            final String problemResult = problem;
+            final String endpointResult = lastEndpoint;
             runOnUiThread(() -> {
                 scanButton.setEnabled(true);
                 renderResults();
-                if (batch.isEmpty() && problemForUi != null) {
-                    setStatus(problemForUi + " Проверено страниц: " + pagesChecked + ".");
+                if (batch.isEmpty() && problemResult != null) {
+                    setStatus(problemResult + " Страниц проверено: " + checked
+                        + (endpointResult.isEmpty() ? "" : ". Последний адрес: " + endpointResult));
                 } else if (batch.isEmpty()) {
-                    setStatus("По ссылке " + TELEGRAM_SOURCE_URL + " и сообщениям канала @" + CHANNEL + " ссылки подписок не обнаружены. Проверено страниц: " + pagesChecked
-                        + (oldest == Long.MAX_VALUE ? "." : ", самая старая публикация: " + oldest + ".")
-                        + (pagesChecked >= 500 ? " Достигнут предел проверки в 500 страниц." : " Проверена доступная история канала."));
+                    setStatus("В доступной истории после " + TELEGRAM_SOURCE_URL
+                        + " подписки не обнаружены. Страниц проверено: " + checked
+                        + (oldestResult == Long.MAX_VALUE ? "." : ". Дошли до сообщения №" + oldestResult + "."));
                 } else {
-                    setStatus("Готово: найдено новых ссылок " + batch.size() + ", всего сохранено " + found.size()
-                        + ". Проверена доступная часть истории канала.");
+                    setStatus("Найдено ссылок: " + batch.size() + ". Всего сохранено: " + found.size()
+                        + ". Проверено страниц: " + checked + (problemResult == null ? "." : ". " + problemResult));
                 }
             });
         });
+    }
+
+    private long findOldestPostId(String html) {
+        Pattern p = Pattern.compile("(?i)(?:data-post=[\\\"']" + CHANNEL + "/|t\\.me/" + CHANNEL + "/)([0-9]+)");
+        Matcher m = p.matcher(html);
+        long oldest = Long.MAX_VALUE;
+        while (m.find()) {
+            try {
+                long id = Long.parseLong(m.group(1));
+                if (id > 0 && id < oldest) oldest = id;
+            } catch (NumberFormatException ignored) { }
+        }
+        return oldest;
+    }
+
+    private String hostSummary(String html) {
+        String title = "";
+        Matcher m = Pattern.compile("(?is)<title[^>]*>(.*?)</title>").matcher(html);
+        if (m.find()) title = htmlDecode(m.group(1)).replaceAll("\\s+", " ").trim();
+        String lower = html.toLowerCase();
+        String reason = lower.contains("captcha") ? "Telegram показал CAPTCHA"
+            : lower.contains("too many requests") ? "Telegram ограничил частоту запросов"
+            : lower.contains("tgme_widget_message") ? "получена разметка Telegram, но публикации не распознаны"
+            : "получена не лента канала";
+        return reason + (title.isEmpty() ? "" : " («" + title + "»)") + ", " + html.length() + " символов.";
     }
 
     private void collectTelegramMessages(String html, Set<String> out) {
