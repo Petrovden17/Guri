@@ -198,7 +198,6 @@ class GuriVpnService : VpnService(), PlatformInterface, CommandServerHandler {
                     mtu = runCatching { ni.mtu }.getOrDefault(0)
                     addresses = StringValues(ni.interfaceAddresses.map { it.toPrefix() }.iterator())
                     dnsServer = StringValues(emptyList<String>().iterator())
-                    dnsSearchDomain = StringValues(emptyList<String>().iterator())
                     gateway = StringValues(emptyList<String>().iterator())
                     flags = if (runCatching { ni.isUp }.getOrDefault(false)) OsConstants.IFF_UP or OsConstants.IFF_RUNNING else 0
                     type = Libbox.InterfaceTypeOther
