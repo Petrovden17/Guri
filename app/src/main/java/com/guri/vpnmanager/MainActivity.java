@@ -369,6 +369,22 @@ private void startScan() {
             List<String> nodes = new ArrayList<>();
             String own = prefs.getString(VLESS_PREF, "").trim();
             if (!own.isEmpty()) nodes.add(own);
+            // Bundled snapshot lets GURI bootstrap even when public subscription hosts are blocked.
+            try (BufferedReader fallback = new BufferedReader(new InputStreamReader(
+                    getAssets().open("public_vless_fallback.txt"), java.nio.charset.StandardCharsets.UTF_8))) {
+                String line;
+                int bundled = 0;
+                while ((line = fallback.readLine()) != null && bundled < 10 && nodes.size() < MAX_VLESS_NODES) {
+                    line = line.trim();
+                    if (line.regionMatches(true, 0, "vless://", 0, 8) && !nodes.contains(line)) {
+                        nodes.add(line);
+                        bundled++;
+                    }
+                }
+                android.util.Log.i("GuriVPN", "Loaded " + bundled + " bundled fallback VLESS nodes");
+            } catch (Exception e) {
+                android.util.Log.w("GuriVPN", "Bundled fallback list unavailable: " + e.getMessage());
+            }
             String feedError = null;
             for (int source = 0; source < PUBLIC_VLESS_FEEDS.length && nodes.size() < MAX_VLESS_NODES; source++) {
                 try {
