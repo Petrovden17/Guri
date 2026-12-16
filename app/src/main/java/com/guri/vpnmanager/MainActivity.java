@@ -570,12 +570,17 @@ private void startScan() {
             String sni = uri.getQueryParameter("sni");
             if (sni != null && !sni.isEmpty()) tls.put("server_name", sni);
             String fp = uri.getQueryParameter("fp");
-            if (fp != null && !fp.isEmpty()) tls.put("utls", new JSONObject().put("enabled", true).put("fingerprint", fp));
             if ("reality".equalsIgnoreCase(security)) {
+                // sing-box Reality requires uTLS; public feeds frequently omit fp.
+                // Chrome is the interoperable default when the link has no fingerprint.
+                if (fp == null || fp.isEmpty()) fp = "chrome";
+                tls.put("utls", new JSONObject().put("enabled", true).put("fingerprint", fp));
                 String pbk = uri.getQueryParameter("pbk");
+                if (pbk == null || pbk.isEmpty()) pbk = uri.getQueryParameter("publicKey");
                 if (pbk == null || pbk.isEmpty()) return null;
                 JSONObject reality = new JSONObject().put("enabled", true).put("public_key", pbk);
                 String sid = uri.getQueryParameter("sid");
+                if (sid == null || sid.isEmpty()) sid = uri.getQueryParameter("shortId");
                 if (sid != null && !sid.isEmpty()) reality.put("short_id", sid);
                 tls.put("reality", reality);
             } else {
