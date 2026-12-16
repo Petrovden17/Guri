@@ -87,7 +87,7 @@ public class MainActivity extends Activity {
         TextView logo = text("GURI", 30, Color.WHITE, true);
         logo.setLetterSpacing(0.16f);
         root.addView(logo);
-        root.addView(text("Автоматический поиск VPN-подписок · версия 7.3.0", 15, Color.LTGRAY, false));
+        root.addView(text("Автоматический поиск VPN-подписок · версия 7.4.0", 15, Color.LTGRAY, false));
         root.addView(text("Ищет подписки в Telegram по ссылке https://t.me/PROXY_ZAWR/7099. Для доступа используй свой включённый VPN — GURI не создаёт собственный туннель.", 13, Color.LTGRAY, false), spaced());
 
         scanButton = button("НАЙТИ ПОДПИСКИ АВТОМАТИЧЕСКИ", false);
@@ -130,9 +130,11 @@ public class MainActivity extends Activity {
                 // a history boundary, pagination cursor, or a request to scan
                 // all posts before/after that number.
                 String[] endpoints = {
-                    "https://t.me/s/" + CHANNEL + "/" + SOURCE_POST_ID + "?embed=1&mode=tme",
-                    "https://t.me/s/" + CHANNEL + "/" + SOURCE_POST_ID + "?embed=1",
-                    "https://telegram.me/s/" + CHANNEL + "/" + SOURCE_POST_ID + "?embed=1"
+                    // Telegram single-post embed URL. Do NOT insert /s/ here:
+                    // /s/ is the channel preview feed, not the individual post.
+                    "https://t.me/" + CHANNEL + "/" + SOURCE_POST_ID + "?embed=1&mode=tme",
+                    "https://t.me/" + CHANNEL + "/" + SOURCE_POST_ID + "?embed=1",
+                    "https://telegram.me/" + CHANNEL + "/" + SOURCE_POST_ID + "?embed=1"
                 };
                 String postHtml = null;
                 StringBuilder details = new StringBuilder();
