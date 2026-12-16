@@ -161,11 +161,12 @@ public class MainActivity extends Activity {
             final boolean reached = reachedStartPost;
             final long oldest = oldestSeen;
             final int pagesChecked = pages;
+            final String problemForUi = scanProblem;
             runOnUiThread(() -> {
                 scanButton.setEnabled(true);
                 renderResults();
-                if (batch.isEmpty() && scanProblem != null) {
-                    setStatus(scanProblem + " Проверено страниц: " + pagesChecked + ".");
+                if (batch.isEmpty() && problemForUi != null) {
+                    setStatus(problemForUi + " Проверено страниц: " + pagesChecked + ".");
                 } else if (batch.isEmpty()) {
                     setStatus("В просмотренных публикациях @" + CHANNEL + " ссылки подписок не обнаружены. Проверено страниц: " + pagesChecked
                         + (oldest == Long.MAX_VALUE ? "." : ", самая старая публикация: " + oldest + ".")
