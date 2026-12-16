@@ -4,11 +4,6 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.Context;
-import android.widget.EditText;
-import android.content.ClipData;
-import android.content.ClipboardManager;
-import org.json.JSONArray;
-import org.json.JSONObject;
 import android.content.SharedPreferences;
 import android.content.pm.ResolveInfo;
 import android.graphics.Color;
@@ -122,7 +117,7 @@ public class MainActivity extends Activity {
         setContentView(scroll);
     }
 
-private void startScan() {
+    private void startScan() {
         scanButton.setEnabled(false);
         setStatus("Открываем исходную ссылку https://t.me/PROXY_ZAWR/7099 и проверяем сообщения канала…");
         worker.execute(() -> {
@@ -334,7 +329,7 @@ private void startScan() {
         if (value.toLowerCase().startsWith("vless://")) {
             synchronized (found) { found.add(value); prefs.edit().putStringSet(SAVED, new LinkedHashSet<>(found)).apply(); }
             renderResults();
-            setStatus("VLESS-ссылка сохранена для передачи в установленный VPN-клиент.");
+            setStatus("VLESS-ссылка сохранена для передачи в твой установленный VPN-клиент.");
             return;
         }
         Matcher m = CONFIG.matcher(value);
