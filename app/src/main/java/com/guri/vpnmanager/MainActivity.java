@@ -42,7 +42,7 @@ public class MainActivity extends Activity {
     private static final Pattern WEB = Pattern.compile("https?://[^\\s\\\"'<>]+", Pattern.CASE_INSENSITIVE);
     private static final String CHANNEL = "PROXY_ZAWR";
     private static final long START_POST = 7099L;
-    private static final Pattern POST_ID = Pattern.compile("data-post=[\\\"']PROXY_ZAWR/(\\d+)[\\\"']", Pattern.CASE_INSENSITIVE);
+    private static final Pattern POST_ID = Pattern.compile("(?i)(?:data-post\\s*=\\s*[\\\"']PROXY_ZAWR/(\\d+)[\\\"']|href\\s*=\\s*[\\\"'](?:https?://t\\.me)?/PROXY_ZAWR/(\\d+)(?:\\?[^\\\"']*)?[\\\"'])");
     private static final Pattern MESSAGE_TEXT = Pattern.compile("(?is)<div[^>]*class=[\\\"'][^\\\"']*tgme_widget_message_text[^\\\"']*[\\\"'][^>]*>(.*?)</div>");
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
@@ -131,12 +131,12 @@ public class MainActivity extends Activity {
                     long oldestOnPage = Long.MAX_VALUE;
                     while (ids.find()) {
                         try {
-                            long id = Long.parseLong(ids.group(1));
+                            long id = Long.parseLong(ids.group(1) != null ? ids.group(1) : ids.group(2));
                             if (id < oldestOnPage) oldestOnPage = id;
                         } catch (NumberFormatException ignored) { }
                     }
                     if (oldestOnPage == Long.MAX_VALUE) {
-                        publishStatus("Telegram не вернул список публикаций канала. Проверь подключение и доступность t.me.");
+                        publishStatus("Не удалось распознать номера публикаций в ответе Telegram. Разметка страницы изменилась или доступ ограничен; поиск остановлен.");
                         break;
                     }
                     oldestSeen = Math.min(oldestSeen, oldestOnPage);
@@ -148,7 +148,7 @@ public class MainActivity extends Activity {
                     page = get("https://t.me/s/" + CHANNEL + "?before=" + oldestOnPage, 15000);
                 }
             } catch (Exception e) {
-                publishStatus("Не удалось прочитать Telegram: " + e.getClass().getSimpleName() + ". Проверь доступ к t.me.");
+                publishStatus("Не удалось прочитать Telegram: " + e.getMessage() + ". Проверь доступ к t.me.");
             }
 
             synchronized (found) {
@@ -234,7 +234,8 @@ public class MainActivity extends Activity {
         c.setRequestProperty("Accept", "text/html,text/plain,*/*");
         try {
             int code = c.getResponseCode();
-            InputStream stream = code >= 400 ? c.getErrorStream() : c.getInputStream();
+            if (code != HttpURLConnection.HTTP_OK) throw new java.io.IOException("HTTP " + code);
+            InputStream stream = c.getInputStream();
             if (stream == null) return "";
             BufferedReader reader = new BufferedReader(new InputStreamReader(stream, "UTF-8"));
             StringBuilder b = new StringBuilder();
