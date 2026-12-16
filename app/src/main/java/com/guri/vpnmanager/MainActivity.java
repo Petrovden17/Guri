@@ -3,6 +3,16 @@ package com.guri.vpnmanager;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.IntentFilter;
+import android.net.VpnService;
+import android.os.Build;
+import android.widget.EditText;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import org.json.JSONArray;
+import org.json.JSONObject;
 import android.content.SharedPreferences;
 import android.content.pm.ResolveInfo;
 import android.graphics.Color;
@@ -35,6 +45,8 @@ import java.util.regex.Pattern;
 public class MainActivity extends Activity {
     private static final String PREFS = "guri_finder";
     private static final String SAVED = "found_subscriptions";
+    private static final String VLESS_PREF = "bootstrap_vless";
+    private static final int VPN_REQUEST = 7110;
     private static final int BG = Color.rgb(12, 16, 25);
     private static final int PANEL = Color.rgb(25, 33, 47);
     private static final int ACCENT = Color.rgb(82, 148, 255);
@@ -50,6 +62,10 @@ public class MainActivity extends Activity {
     private LinearLayout results;
     private TextView status;
     private Button scanButton;
+    private Button vpnButton;
+    private boolean vpnConnected = false;
+    private boolean vpnReceiverRegistered = false;
+    private String pendingVlessUri;
     private final LinkedHashSet<String> found = new LinkedHashSet<>();
 
     @Override public void onCreate(Bundle state) {
@@ -58,6 +74,7 @@ public class MainActivity extends Activity {
         found.addAll(prefs.getStringSet(SAVED, Collections.emptySet()));
         drawUi();
         renderResults();
+        registerVpnReceiver();
         handleIncoming(getIntent());
     }
 
@@ -69,6 +86,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         worker.shutdownNow();
+        if (vpnReceiverRegistered) { try { unregisterReceiver(vpnReceiver); } catch (Exception ignored) { } }
         super.onDestroy();
     }
 
@@ -84,10 +102,14 @@ public class MainActivity extends Activity {
         TextView logo = text("GURI", 30, Color.WHITE, true);
         logo.setLetterSpacing(0.16f);
         root.addView(logo);
-        root.addView(text("Автоматический поиск VPN-подписок · версия 5.1.0", 15, Color.LTGRAY, false));
+        root.addView(text("Автоматический поиск VPN-подписок · версия 6.0.0", 15, Color.LTGRAY, false));
         root.addView(text("Проверяет канал @PROXY_ZAWR, начиная с публикации №7099, и последующие сообщения. Ничего вводить вручную не нужно.", 13, Color.LTGRAY, false), spaced());
 
-        scanButton = button("НАЙТИ ПОДПИСКИ АВТОМАТИЧЕСКИ", true);
+        vpnButton = button("ПОДКЛЮЧИТЬ ВСТРОЕННЫЙ VPN", true);
+        vpnButton.setOnClickListener(v -> connectBuiltInVpn());
+        root.addView(vpnButton, spaced());
+
+        scanButton = button("НАЙТИ ПОДПИСКИ АВТОМАТИЧЕСКИ", false);
         scanButton.setOnClickListener(v -> startScan());
         root.addView(scanButton, spaced());
 
@@ -115,6 +137,11 @@ public class MainActivity extends Activity {
     }
 
     private void startScan() {
+        if (!vpnConnected) {
+            setStatus("Сначала подключи встроенный VPN. Поиск Telegram без туннеля не запускается.");
+            connectBuiltInVpn();
+            return;
+        }
         scanButton.setEnabled(false);
         setStatus("Подключаемся к Telegram-каналу @PROXY_ZAWR и ищем публикацию №7099 и новые сообщения…");
         worker.execute(() -> {
@@ -261,6 +288,146 @@ public class MainActivity extends Activity {
         return value.replaceAll("[),.;!?]+$", "");
     }
 
+
+    private final BroadcastReceiver vpnReceiver = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) {
+            String state = intent.getStringExtra(GuriVpnService.EXTRA_STATUS);
+            String error = intent.getStringExtra(GuriVpnService.EXTRA_ERROR);
+            if ("connected".equals(state)) {
+                vpnConnected = true;
+                vpnButton.setText("ОТКЛЮЧИТЬ ВСТРОЕННЫЙ VPN");
+                setStatus("Встроенный VPN подключён. Начинаю поиск в Telegram через туннель…");
+                startScan();
+            } else if ("error".equals(state)) {
+                vpnConnected = false;
+                vpnButton.setText("ПОДКЛЮЧИТЬ ВСТРОЕННЫЙ VPN");
+                setStatus("Не удалось подключить VPN: " + error);
+            } else if ("disconnected".equals(state)) {
+                vpnConnected = false;
+                vpnButton.setText("ПОДКЛЮЧИТЬ ВСТРОЕННЫЙ VPN");
+                setStatus("Встроенный VPN отключён.");
+            }
+        }
+    };
+
+    private void registerVpnReceiver() {
+        IntentFilter filter = new IntentFilter(GuriVpnService.ACTION_STATUS);
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(vpnReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+        else registerReceiver(vpnReceiver, filter);
+        vpnReceiverRegistered = true;
+    }
+
+    private void connectBuiltInVpn() {
+        if (vpnConnected) {
+            Intent stop = new Intent(this, GuriVpnService.class).setAction(GuriVpnService.ACTION_DISCONNECT);
+            startService(stop);
+            return;
+        }
+        String vless = prefs.getString(VLESS_PREF, "");
+        if (vless.isEmpty()) {
+            showVlessImportDialog();
+        } else {
+            requestVpnPermission(vless);
+        }
+    }
+
+    private void showVlessImportDialog() {
+        EditText input = new EditText(this);
+        input.setHint("vless://…");
+        input.setSingleLine(false);
+        input.setMinLines(3);
+        input.setTextSize(12);
+        try {
+            ClipboardManager clipboard = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            ClipData clip = clipboard == null ? null : clipboard.getPrimaryClip();
+            if (clip != null && clip.getItemCount() > 0) {
+                CharSequence text = clip.getItemAt(0).coerceToText(this);
+                if (text != null && text.toString().trim().toLowerCase().startsWith("vless://")) input.setText(text);
+            }
+        } catch (Exception ignored) { }
+        new AlertDialog.Builder(this).setTitle("Импорт стартового VLESS-сервера")
+            .setMessage("Вставь VLESS-ссылку. Она сохранится только в приватном хранилище этого телефона и не попадёт в GitHub.")
+            .setView(input)
+            .setPositiveButton("СОХРАНИТЬ И ПОДКЛЮЧИТЬ", (dialog, which) -> {
+                String value = input.getText().toString().trim();
+                if (!value.toLowerCase().startsWith("vless://")) {
+                    setStatus("Нужна корректная ссылка vless://");
+                    return;
+                }
+                prefs.edit().putString(VLESS_PREF, value).apply();
+                requestVpnPermission(value);
+            })
+            .setNegativeButton("Отмена", null).show();
+    }
+
+    private void requestVpnPermission(String vless) {
+        try {
+            String config = buildSingBoxConfig(vless);
+            Intent prepare = VpnService.prepare(this);
+            pendingVlessUri = config;
+            if (prepare != null) startActivityForResult(prepare, VPN_REQUEST);
+            else startVpnService(config);
+        } catch (Exception e) {
+            setStatus("Ошибка конфигурации VLESS: " + e.getMessage());
+        }
+    }
+
+    @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == VPN_REQUEST) {
+            if (resultCode == RESULT_OK && pendingVlessUri != null) startVpnService(pendingVlessUri);
+            else setStatus("Разрешение Android на VPN не выдано.");
+            pendingVlessUri = null;
+        }
+    }
+
+    private void startVpnService(String config) {
+        Intent intent = new Intent(this, GuriVpnService.class)
+            .setAction(GuriVpnService.ACTION_CONNECT)
+            .putExtra(GuriVpnService.EXTRA_CONFIG, config);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent);
+        else startService(intent);
+        setStatus("Запускаем sing-box и подключаемся к стартовому VLESS-серверу…");
+    }
+
+    private String buildSingBoxConfig(String raw) throws Exception {
+        Uri uri = Uri.parse(raw.trim());
+        if (!"vless".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null || uri.getPort() <= 0)
+            throw new IllegalArgumentException("Неверная VLESS-ссылка");
+        String uuid = uri.getUserInfo();
+        if (uuid == null || uuid.isEmpty()) throw new IllegalArgumentException("В ссылке отсутствует UUID");
+        String transport = uri.getQueryParameter("type");
+        String security = uri.getQueryParameter("security");
+        if (transport == null) transport = "tcp";
+        if (!"grpc".equalsIgnoreCase(transport))
+            throw new IllegalArgumentException("Пока поддерживается стартовый транспорт gRPC");
+        String serviceName = uri.getQueryParameter("serviceName");
+        if (serviceName == null) serviceName = "";
+        JSONObject outbound = new JSONObject()
+            .put("type", "vless").put("tag", "proxy")
+            .put("server", uri.getHost()).put("server_port", uri.getPort())
+            .put("uuid", uuid)
+            .put("transport", new JSONObject().put("type", "grpc").put("service_name", serviceName))
+            .put("tls", new JSONObject().put("enabled", security != null && !security.equalsIgnoreCase("none")));
+        String sni = uri.getQueryParameter("sni");
+        if (sni != null && !sni.isEmpty() && outbound.getJSONObject("tls").optBoolean("enabled"))
+            outbound.getJSONObject("tls").put("server_name", sni);
+        JSONArray outbounds = new JSONArray().put(outbound).put(new JSONObject().put("type", "direct").put("tag", "direct"));
+        JSONObject tun = new JSONObject().put("type", "tun").put("tag", "tun-in")
+            .put("address", new JSONArray().put("172.19.0.1/30").put("fdfe:dcba:9876::1/126"))
+            .put("auto_route", true).put("mtu", 1500);
+        JSONObject dns = new JSONObject().put("servers", new JSONArray().put(
+            new JSONObject().put("type", "udp").put("tag", "remote-dns")
+                .put("server", "1.1.1.1").put("server_port", 53).put("detour", "proxy")
+        )).put("final", "remote-dns");
+        JSONObject route = new JSONObject()
+            .put("rules", new JSONArray().put(new JSONObject().put("port", 53).put("action", "hijack-dns")))
+            .put("auto_detect_interface", true).put("final", "proxy");
+        return new JSONObject().put("log", new JSONObject().put("level", "info"))
+            .put("dns", dns).put("inbounds", new JSONArray().put(tun))
+            .put("outbounds", outbounds).put("route", route).toString();
+    }
+
     private void chooseTarget() {
         List<ResolveInfo> apps = new ArrayList<>();
         Intent send = new Intent(Intent.ACTION_SEND);
@@ -324,6 +491,12 @@ public class MainActivity extends Activity {
         String value = intent.getStringExtra(Intent.EXTRA_TEXT);
         if (value == null && intent.getData() != null) value = intent.getData().toString();
         if (value == null) return;
+        value = value.trim();
+        if (value.toLowerCase().startsWith("vless://")) {
+            prefs.edit().putString(VLESS_PREF, value).apply();
+            setStatus("Стартовая VLESS-конфигурация импортирована в локальное хранилище. Нажми «Подключить встроенный VPN».");
+            return;
+        }
         Matcher m = CONFIG.matcher(value);
         if (m.find()) {
             synchronized (found) {
