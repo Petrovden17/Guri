@@ -40,7 +40,10 @@ public class MainActivity extends Activity {
     private static final int ACCENT = Color.rgb(82, 148, 255);
     private static final Pattern CONFIG = Pattern.compile("(?i)(happ://add/[^\\s\\\"'<>]+|vless://[^\\s\\\"'<>]+|vmess://[^\\s\\\"'<>]+|trojan://[^\\s\\\"'<>]+|ss://[^\\s\\\"'<>]+|socks://[^\\s\\\"'<>]+)");
     private static final Pattern WEB = Pattern.compile("https?://[^\\s\\\"'<>]+", Pattern.CASE_INSENSITIVE);
-    private static final Pattern TELEGRAM = Pattern.compile("https?://t\\.me/(?:s/)?([A-Za-z0-9_]{5,})", Pattern.CASE_INSENSITIVE);
+    private static final String CHANNEL = "PROXY_ZAWR";
+    private static final long START_POST = 7099L;
+    private static final Pattern POST_ID = Pattern.compile("data-post=[\\\"']PROXY_ZAWR/(\\\\d+)[\\\"']", Pattern.CASE_INSENSITIVE);
+    private static final Pattern MESSAGE_TEXT = Pattern.compile("(?is)<div[^>]*class=[\\\"'][^\\\"']*tgme_widget_message_text[^\\\"']*[\\\"'][^>]*>(.*?)</div>");
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private SharedPreferences prefs;
@@ -82,7 +85,7 @@ public class MainActivity extends Activity {
         logo.setLetterSpacing(0.16f);
         root.addView(logo);
         root.addView(text("Автоматический поиск VPN-подписок", 15, Color.LTGRAY, false));
-        root.addView(text("Ищет публичные Telegram-публикации и открытые веб-страницы. Каналы и ссылки вручную добавлять не нужно.", 13, Color.LTGRAY, false), spaced());
+        root.addView(text("Проверяет канал @PROXY_ZAWR, начиная с публикации №7099, и последующие сообщения. Ничего вводить вручную не нужно.", 13, Color.LTGRAY, false), spaced());
 
         scanButton = button("НАЙТИ ПОДПИСКИ АВТОМАТИЧЕСКИ", true);
         scanButton.setOnClickListener(v -> startScan());
@@ -105,7 +108,7 @@ public class MainActivity extends Activity {
         results.setOrientation(LinearLayout.VERTICAL);
         root.addView(results);
 
-        TextView note = text("Важно: поиск работает по публично индексируемым данным и не может гарантировать обнаружение каждой публикации Telegram. Это не полный обход Telegram. Совместимость и массовый импорт зависят от выбранного VPN-клиента.", 11, Color.GRAY, false);
+        TextView note = text("Источник поиска: публичная лента Telegram @PROXY_ZAWR. Если Telegram ограничивает выдачу или канал закрыт, приложение не сможет прочитать сообщения. Импорт зависит от возможностей выбранного VPN-клиента.", 11, Color.GRAY, false);
         note.setPadding(0, dp(22), 0, 0);
         root.addView(note);
         setContentView(scroll);
@@ -113,49 +116,90 @@ public class MainActivity extends Activity {
 
     private void startScan() {
         scanButton.setEnabled(false);
-        setStatus("Поиск запущен. Проверяем несколько запросов и найденные публичные Telegram-страницы…");
+        setStatus("Подключаемся к Telegram-каналу @PROXY_ZAWR и ищем публикацию №7099 и новые сообщения…");
         worker.execute(() -> {
             LinkedHashSet<String> batch = new LinkedHashSet<>();
-            LinkedHashSet<String> channels = new LinkedHashSet<>();
-            String[] queries = {
-                "site:t.me/s happ://add VPN",
-                "site:t.me/s vless:// subscription",
-                "site:t.me/s vmess:// VPN",
-                "site:t.me/s trojan:// OR ss:// VPN",
-                "HAPP VPN подписка Telegram публичный канал"
-            };
-            for (String query : queries) {
-                if (Thread.currentThread().isInterrupted()) break;
-                try {
-                    String html = get("https://html.duckduckgo.com/html/?q=" + URLEncoder.encode(query, "UTF-8"), 12000);
-                    collectConfigs(html, batch);
-                    Matcher tm = TELEGRAM.matcher(html);
-                    while (tm.find()) channels.add(tm.group(1));
-                } catch (Exception ignored) { }
-                publishStatus("Идёт поиск: проверено запросов " + (batch.size() + channels.size()) + "…");
+            int pages = 0;
+            long oldestSeen = Long.MAX_VALUE;
+            boolean reachedStartPost = false;
+            try {
+                String page = get("https://t.me/s/" + CHANNEL, 15000);
+                while (page != null && !page.isEmpty() && pages < 45 && !Thread.currentThread().isInterrupted()) {
+                    pages++;
+                    collectTelegramMessages(page, batch);
+                    Matcher ids = POST_ID.matcher(page);
+                    long oldestOnPage = Long.MAX_VALUE;
+                    while (ids.find()) {
+                        try {
+                            long id = Long.parseLong(ids.group(1));
+                            if (id < oldestOnPage) oldestOnPage = id;
+                        } catch (NumberFormatException ignored) { }
+                    }
+                    if (oldestOnPage == Long.MAX_VALUE) {
+                        publishStatus("Telegram не вернул список публикаций канала. Проверь подключение и доступность t.me.");
+                        break;
+                    }
+                    oldestSeen = Math.min(oldestSeen, oldestOnPage);
+                    publishStatus("Канал @" + CHANNEL + ": проверено страниц " + pages + ", найдено ссылок " + batch.size() + "…");
+                    if (oldestOnPage <= START_POST) {
+                        reachedStartPost = true;
+                        break;
+                    }
+                    page = get("https://t.me/s/" + CHANNEL + "?before=" + oldestOnPage, 15000);
+                }
+            } catch (Exception e) {
+                publishStatus("Не удалось прочитать Telegram: " + e.getClass().getSimpleName() + ". Проверь доступ к t.me.");
             }
-            int checked = 0;
-            for (String channel : channels) {
-                if (Thread.currentThread().isInterrupted()) break;
-                if (checked++ >= 35) break;
-                try {
-                    String html = get("https://t.me/s/" + channel, 10000);
-                    collectConfigs(html, batch);
-                    collectSubscriptionWebLinks(html, batch);
-                } catch (Exception ignored) { }
-            }
+
             synchronized (found) {
                 found.addAll(batch);
                 prefs.edit().putStringSet(SAVED, new LinkedHashSet<>(found)).apply();
             }
+            final boolean reached = reachedStartPost;
+            final long oldest = oldestSeen;
             runOnUiThread(() -> {
                 scanButton.setEnabled(true);
                 renderResults();
-                setStatus(batch.isEmpty()
-                    ? "Поиск завершён: подходящих ссылок не найдено. Попробуй позже — поисковые индексы обновляются не мгновенно."
-                    : "Поиск завершён. Найдено новых ссылок: " + batch.size() + ". Всего в списке: " + found.size() + ".");
+                if (batch.isEmpty()) {
+                    setStatus("В канале @" + CHANNEL + " ссылки подписок не обнаружены. Проверено страниц: " + pages
+                        + (oldest == Long.MAX_VALUE ? "." : ", самая старая публикация на проверенных страницах: " + oldest + ".")
+                        + " Возможно, Telegram ограничил доступ к странице или в сообщениях нет открытых ссылок.");
+                } else {
+                    setStatus("Готово: найдено новых ссылок " + batch.size() + ", всего сохранено " + found.size()
+                        + ". " + (reached ? "Дошли до публикации №" + START_POST + "." : "Проверена доступная часть канала."));
+                }
             });
         });
+    }
+
+    private void collectTelegramMessages(String html, Set<String> out) {
+        String decodedPage = htmlDecode(html);
+        Matcher messages = MESSAGE_TEXT.matcher(decodedPage);
+        while (messages.find()) {
+            String block = messages.group(1);
+            String plain = block.replaceAll("(?is)<[^>]+>", " ");
+            plain = htmlDecode(plain).toLowerCase();
+            int before = out.size();
+            collectConfigs(block, out);
+            Matcher links = WEB.matcher(htmlDecode(block));
+            boolean subscriptionContext = plain.contains("подпис") || plain.contains("subscription")
+                || plain.contains("vpn") || plain.contains("happ") || plain.contains("vless")
+                || plain.contains("vmess") || plain.contains("trojan") || plain.contains("shadowsocks")
+                || plain.contains("конфиг") || plain.contains("сервер") || plain.contains("ключ")
+                || plain.contains("proxy");
+            if (subscriptionContext) {
+                while (links.find()) {
+                    String link = trimLink(links.group());
+                    String lower = link.toLowerCase();
+                    if (!lower.contains("t.me/") && !lower.contains("telegram.me/")
+                        && !lower.contains("youtube.com/") && !lower.contains("youtu.be/")) {
+                        out.add(link);
+                    }
+                }
+            }
+        }
+        // Some channel posts expose protocol links outside the message-text wrapper.
+        collectConfigs(decodedPage, out);
     }
 
     private void collectConfigs(String source, Set<String> out) {
