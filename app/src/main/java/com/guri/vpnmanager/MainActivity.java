@@ -53,7 +53,11 @@ public class MainActivity extends Activity {
     private static final Pattern CONFIG = Pattern.compile("(?i)(happ://add/[^\\s\\\"'<>]+|vless://[^\\s\\\"'<>]+|vmess://[^\\s\\\"'<>]+|trojan://[^\\s\\\"'<>]+|ss://[^\\s\\\"'<>]+|socks://[^\\s\\\"'<>]+)");
     private static final Pattern WEB = Pattern.compile("https?://[^\\s\\\"'<>]+", Pattern.CASE_INSENSITIVE);
     private static final String CHANNEL = "PROXY_ZAWR";
-    private static final String PUBLIC_VLESS_FEED = "https://raw.githubusercontent.com/Au1rxx/free-vpn-subscriptions/main/output/v2ray-base64.txt";
+    private static final String[] PUBLIC_VLESS_FEEDS = {
+        "https://raw.githubusercontent.com/Au1rxx/free-vpn-subscriptions/main/output/v2ray-base64.txt",
+        "https://raw.githubusercontent.com/mehrtat/vless-collector/main/vless.txt",
+        "https://raw.githubusercontent.com/morpheusadam/v2ray-config/main/subs/bundles/lite.txt"
+    };
     private static final int MAX_VLESS_NODES = 30;
     private static final long START_POST = 7099L;
     private static final Pattern POST_ID = Pattern.compile("(?i)PROXY_ZAWR/(\\d+)");
@@ -366,16 +370,29 @@ private void startScan() {
             String own = prefs.getString(VLESS_PREF, "").trim();
             if (!own.isEmpty()) nodes.add(own);
             String feedError = null;
-            try {
-                String encoded = get(PUBLIC_VLESS_FEED, 25000).replaceAll("\\s+", "");
-                byte[] decoded = android.util.Base64.decode(encoded, android.util.Base64.DEFAULT);
-                String feed = new String(decoded, java.nio.charset.StandardCharsets.UTF_8);
-                Matcher matcher = CONFIG.matcher(feed);
-                while (matcher.find() && nodes.size() < MAX_VLESS_NODES) {
-                    String link = trimLink(matcher.group());
-                    if (link.regionMatches(true, 0, "vless://", 0, 8) && !nodes.contains(link)) nodes.add(link);
+            for (int source = 0; source < PUBLIC_VLESS_FEEDS.length && nodes.size() < MAX_VLESS_NODES; source++) {
+                try {
+                    String feed = get(PUBLIC_VLESS_FEEDS[source], 25000);
+                    if (source == 0) {
+                        String encoded = feed.replaceAll("\\s+", "");
+                        byte[] decoded = android.util.Base64.decode(encoded, android.util.Base64.DEFAULT);
+                        feed = new String(decoded, java.nio.charset.StandardCharsets.UTF_8);
+                    }
+                    Matcher matcher = CONFIG.matcher(feed);
+                    int sourceAdded = 0;
+                    while (matcher.find() && nodes.size() < MAX_VLESS_NODES && sourceAdded < 10) {
+                        String link = trimLink(matcher.group());
+                        if (link.regionMatches(true, 0, "vless://", 0, 8) && !nodes.contains(link)) {
+                            nodes.add(link);
+                            sourceAdded++;
+                        }
+                    }
+                    android.util.Log.i("GuriVPN", "Source " + source + " supplied " + sourceAdded + " VLESS nodes");
+                } catch (Exception e) {
+                    feedError = e.getMessage();
+                    android.util.Log.w("GuriVPN", "Subscription source " + source + " unavailable: " + e.getMessage());
                 }
-            } catch (Exception e) { feedError = e.getMessage(); }
+            }
             if (nodes.isEmpty()) {
                 final String error = feedError;
                 runOnUiThread(() -> {
