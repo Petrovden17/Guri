@@ -59,7 +59,6 @@ public class MainActivity extends Activity {
         "https://raw.githubusercontent.com/morpheusadam/v2ray-config/main/subs/bundles/lite.txt"
     };
     private static final int MAX_VLESS_NODES = 30;
-    private static final long START_POST = 7099L;
     private static final Pattern POST_ID = Pattern.compile("(?i)PROXY_ZAWR/(\\d+)");
     private static final Pattern MESSAGE_TEXT = Pattern.compile("(?is)<div[^>]*class=[\\\"'][^\\\"']*tgme_widget_message_text[^\\\"']*[\\\"'][^>]*>(.*?)</div>");
 
@@ -108,8 +107,8 @@ public class MainActivity extends Activity {
         TextView logo = text("GURI", 30, Color.WHITE, true);
         logo.setLetterSpacing(0.16f);
         root.addView(logo);
-        root.addView(text("Автоматический поиск VPN-подписок · версия 6.2.0", 15, Color.LTGRAY, false));
-        root.addView(text("Проверяет канал @PROXY_ZAWR, начиная с публикации №7099, и последующие сообщения. Ничего вводить вручную не нужно.", 13, Color.LTGRAY, false), spaced());
+        root.addView(text("Автоматический поиск VPN-подписок · версия 6.2.2", 15, Color.LTGRAY, false));
+        root.addView(text("Проверяет всю доступную публичную историю канала @PROXY_ZAWR — от новых сообщений к старым. Ничего вводить вручную не нужно.", 13, Color.LTGRAY, false), spaced());
 
         vpnButton = button("ПОДКЛЮЧИТЬ ВСТРОЕННЫЙ VPN", true);
         vpnButton.setOnClickListener(v -> connectBuiltInVpn());
@@ -179,16 +178,15 @@ private void startScan() {
             return;
         }
         scanButton.setEnabled(false);
-        setStatus("Подключаемся к Telegram-каналу @PROXY_ZAWR и ищем публикацию №7099 и новые сообщения…");
+        setStatus("Подключаемся к каналу @PROXY_ZAWR и сканируем всю доступную историю…");
         worker.execute(() -> {
             LinkedHashSet<String> batch = new LinkedHashSet<>();
             int pages = 0;
             long oldestSeen = Long.MAX_VALUE;
-            boolean reachedStartPost = false;
             String scanProblem = null;
             try {
                 String page = get("https://t.me/s/" + CHANNEL, 15000);
-                while (page != null && !page.isEmpty() && pages < 45 && !Thread.currentThread().isInterrupted()) {
+                while (page != null && !page.isEmpty() && pages < 500 && !Thread.currentThread().isInterrupted()) {
                     pages++;
                     collectTelegramMessages(page, batch);
                     Matcher ids = POST_ID.matcher(page);
@@ -206,10 +204,6 @@ private void startScan() {
                     }
                     oldestSeen = Math.min(oldestSeen, oldestOnPage);
                     publishStatus("Канал @" + CHANNEL + ": проверено страниц " + pages + ", найдено ссылок " + batch.size() + "…");
-                    if (oldestOnPage <= START_POST) {
-                        reachedStartPost = true;
-                        break;
-                    }
                     page = get("https://t.me/s/" + CHANNEL + "?before=" + oldestOnPage, 15000);
                 }
             } catch (Exception e) {
@@ -221,7 +215,6 @@ private void startScan() {
                 found.addAll(batch);
                 prefs.edit().putStringSet(SAVED, new LinkedHashSet<>(found)).apply();
             }
-            final boolean reached = reachedStartPost;
             final long oldest = oldestSeen;
             final int pagesChecked = pages;
             final String problemForUi = scanProblem;
@@ -233,10 +226,10 @@ private void startScan() {
                 } else if (batch.isEmpty()) {
                     setStatus("В просмотренных публикациях @" + CHANNEL + " ссылки подписок не обнаружены. Проверено страниц: " + pagesChecked
                         + (oldest == Long.MAX_VALUE ? "." : ", самая старая публикация: " + oldest + ".")
-                        + (reached ? " Публикация №" + START_POST + " достигнута." : " До публикации №" + START_POST + " ещё не дошли."));
+                        + (pagesChecked >= 500 ? " Достигнут предел проверки в 500 страниц." : " Проверена доступная история канала."));
                 } else {
                     setStatus("Готово: найдено новых ссылок " + batch.size() + ", всего сохранено " + found.size()
-                        + ". " + (reached ? "Дошли до публикации №" + START_POST + "." : "Проверена доступная часть канала."));
+                        + ". Проверена доступная часть истории канала.");
                 }
             });
         });
