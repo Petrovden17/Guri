@@ -344,7 +344,8 @@ public class MainActivity extends Activity {
         c.setReadTimeout(timeout);
         c.setInstanceFollowRedirects(true);
         c.setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
-        c.setRequestProperty("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");\n        c.setRequestProperty("Accept-Language", "en-US,en;q=0.9,ru;q=0.8");
+        c.setRequestProperty("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");
+        c.setRequestProperty("Accept-Language", "en-US,en;q=0.9,ru;q=0.8");
         try {
             int code = c.getResponseCode();
             if (code != HttpURLConnection.HTTP_OK) throw new java.io.IOException("HTTP " + code);
