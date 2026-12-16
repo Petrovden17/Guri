@@ -42,7 +42,7 @@ public class MainActivity extends Activity {
     private static final Pattern WEB = Pattern.compile("https?://[^\\s\\\"'<>]+", Pattern.CASE_INSENSITIVE);
     private static final String CHANNEL = "PROXY_ZAWR";
     private static final long START_POST = 7099L;
-    private static final Pattern POST_ID = Pattern.compile("(?i)(?:data-post\\s*=\\s*[\\\"']PROXY_ZAWR/(\\d+)[\\\"']|href\\s*=\\s*[\\\"'](?:https?://t\\.me)?/PROXY_ZAWR/(\\d+)(?:\\?[^\\\"']*)?[\\\"'])");
+    private static final Pattern POST_ID = Pattern.compile("(?i)PROXY_ZAWR/(\\d+)");
     private static final Pattern MESSAGE_TEXT = Pattern.compile("(?is)<div[^>]*class=[\\\"'][^\\\"']*tgme_widget_message_text[^\\\"']*[\\\"'][^>]*>(.*?)</div>");
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
@@ -84,7 +84,7 @@ public class MainActivity extends Activity {
         TextView logo = text("GURI", 30, Color.WHITE, true);
         logo.setLetterSpacing(0.16f);
         root.addView(logo);
-        root.addView(text("Автоматический поиск VPN-подписок", 15, Color.LTGRAY, false));
+        root.addView(text("Автоматический поиск VPN-подписок · версия 5.1.0", 15, Color.LTGRAY, false));
         root.addView(text("Проверяет канал @PROXY_ZAWR, начиная с публикации №7099, и последующие сообщения. Ничего вводить вручную не нужно.", 13, Color.LTGRAY, false), spaced());
 
         scanButton = button("НАЙТИ ПОДПИСКИ АВТОМАТИЧЕСКИ", true);
@@ -122,6 +122,7 @@ public class MainActivity extends Activity {
             int pages = 0;
             long oldestSeen = Long.MAX_VALUE;
             boolean reachedStartPost = false;
+            String scanProblem = null;
             try {
                 String page = get("https://t.me/s/" + CHANNEL, 15000);
                 while (page != null && !page.isEmpty() && pages < 45 && !Thread.currentThread().isInterrupted()) {
@@ -131,12 +132,13 @@ public class MainActivity extends Activity {
                     long oldestOnPage = Long.MAX_VALUE;
                     while (ids.find()) {
                         try {
-                            long id = Long.parseLong(ids.group(1) != null ? ids.group(1) : ids.group(2));
+                            long id = Long.parseLong(ids.group(1));
                             if (id < oldestOnPage) oldestOnPage = id;
                         } catch (NumberFormatException ignored) { }
                     }
                     if (oldestOnPage == Long.MAX_VALUE) {
-                        publishStatus("Не удалось распознать номера публикаций в ответе Telegram. Разметка страницы изменилась или доступ ограничен; поиск остановлен.");
+                        scanProblem = "Telegram ответил страницей, но номера публикаций @"+CHANNEL+" не найдены (размер ответа: "+page.length()+" символов). Возможно, вместо ленты пришла заглушка или страница ограничения. Поиск остановлен.";
+                        publishStatus(scanProblem);
                         break;
                     }
                     oldestSeen = Math.min(oldestSeen, oldestOnPage);
@@ -148,7 +150,8 @@ public class MainActivity extends Activity {
                     page = get("https://t.me/s/" + CHANNEL + "?before=" + oldestOnPage, 15000);
                 }
             } catch (Exception e) {
-                publishStatus("Не удалось прочитать Telegram: " + e.getMessage() + ". Проверь доступ к t.me.");
+                scanProblem = "Ошибка чтения Telegram: " + e.getMessage() + ". Проверь доступ к t.me.";
+                publishStatus(scanProblem);
             }
 
             synchronized (found) {
@@ -161,10 +164,12 @@ public class MainActivity extends Activity {
             runOnUiThread(() -> {
                 scanButton.setEnabled(true);
                 renderResults();
-                if (batch.isEmpty()) {
-                    setStatus("В канале @" + CHANNEL + " ссылки подписок не обнаружены. Проверено страниц: " + pagesChecked
-                        + (oldest == Long.MAX_VALUE ? "." : ", самая старая публикация на проверенных страницах: " + oldest + ".")
-                        + " Возможно, Telegram ограничил доступ к странице или в сообщениях нет открытых ссылок.");
+                if (batch.isEmpty() && scanProblem != null) {
+                    setStatus(scanProblem + " Проверено страниц: " + pagesChecked + ".");
+                } else if (batch.isEmpty()) {
+                    setStatus("В просмотренных публикациях @" + CHANNEL + " ссылки подписок не обнаружены. Проверено страниц: " + pagesChecked
+                        + (oldest == Long.MAX_VALUE ? "." : ", самая старая публикация: " + oldest + ".")
+                        + (reached ? " Публикация №" + START_POST + " достигнута." : " До публикации №" + START_POST + " ещё не дошли."));
                 } else {
                     setStatus("Готово: найдено новых ссылок " + batch.size() + ", всего сохранено " + found.size()
                         + ". " + (reached ? "Дошли до публикации №" + START_POST + "." : "Проверена доступная часть канала."));
