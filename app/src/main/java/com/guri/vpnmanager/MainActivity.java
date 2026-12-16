@@ -87,7 +87,7 @@ public class MainActivity extends Activity {
         TextView logo = text("GURI", 30, Color.WHITE, true);
         logo.setLetterSpacing(0.16f);
         root.addView(logo);
-        root.addView(text("Автоматический поиск VPN-подписок · версия 7.0.0", 15, Color.LTGRAY, false));
+        root.addView(text("Автоматический поиск VPN-подписок · версия 7.2.0", 15, Color.LTGRAY, false));
         root.addView(text("Ищет подписки в Telegram по ссылке https://t.me/PROXY_ZAWR/7099. Для доступа используй свой включённый VPN — GURI не создаёт собственный туннель.", 13, Color.LTGRAY, false), spaced());
 
         scanButton = button("НАЙТИ ПОДПИСКИ АВТОМАТИЧЕСКИ", false);
@@ -127,23 +127,23 @@ public class MainActivity extends Activity {
             String problem = null;
             String lastEndpoint = "";
             try {
-                String anchor = get(TELEGRAM_SOURCE_URL + "?embed=1&mode=tme", 20000);
-                collectTelegramMessages(anchor, batch);
-
-                String[] endpoints = {
-                    "https://t.me/s/" + CHANNEL,
-                    "https://telegram.me/s/" + CHANNEL,
-                    "https://t.me/s/" + CHANNEL + "?before=9999999999"
+                // Telegram public post previews use /s/<channel>/<message>, not the
+                // ordinary app deep-link URL. Keep the original URL intact for the user.
+                String[] anchorEndpoints = {
+                    "https://t.me/s/" + CHANNEL + "/" + SOURCE_POST_ID + "?embed=1&mode=tme",
+                    "https://t.me/s/" + CHANNEL + "/" + SOURCE_POST_ID + "?embed=1",
+                    "https://telegram.me/s/" + CHANNEL + "/" + SOURCE_POST_ID + "?embed=1",
+                    TELEGRAM_SOURCE_URL + "?embed=1&mode=tme"
                 };
-                String page = null;
+                String anchor = null;
                 StringBuilder details = new StringBuilder();
-                for (String endpoint : endpoints) {
+                for (String endpoint : anchorEndpoints) {
                     lastEndpoint = endpoint;
                     try {
-                        String candidate = get(endpoint, 20000);
+                        String candidate = get(endpoint, 25000);
                         collectTelegramMessages(candidate, batch);
-                        if (findOldestPostId(candidate) != Long.MAX_VALUE) {
-                            page = candidate;
+                        if (hasTelegramPost(candidate, SOURCE_POST_ID) || hasTelegramMessages(candidate)) {
+                            anchor = candidate;
                             break;
                         }
                         details.append(hostSummary(candidate)).append(" ");
@@ -152,6 +152,35 @@ public class MainActivity extends Activity {
                     }
                 }
 
+                // Also inspect the channel's public preview feed. This is separate
+                // from the exact post URL above: the post is the entry point, while
+                // the channel feed contains the surrounding/newer channel messages.
+                String[] feedEndpoints = {
+                    "https://t.me/s/" + CHANNEL,
+                    "https://telegram.me/s/" + CHANNEL,
+                    "https://t.me/s/" + CHANNEL + "?before=9999999999"
+                };
+                String page = null;
+                for (String endpoint : feedEndpoints) {
+                    lastEndpoint = endpoint;
+                    try {
+                        String candidate = get(endpoint, 25000);
+                        collectTelegramMessages(candidate, batch);
+                        if (hasTelegramMessages(candidate) || findOldestPostId(candidate) != Long.MAX_VALUE) {
+                            page = candidate;
+                            break;
+                        }
+                        details.append(hostSummary(candidate)).append(" ");
+                    } catch (Exception ex) {
+                        details.append(ex.getMessage()).append(". ");
+                    }
+                }
+                if (page == null && anchor != null) {
+                    // The linked post itself is still useful even if Telegram
+                    // refuses to expose the full channel feed.
+                    page = anchor;
+                    pages = 1;
+                }
                 if (page == null && batch.isEmpty()) {
                     problem = "Не удалось получить публичную ленту Telegram. " + details.toString().trim()
                         + "Проверь, что GURI не исключён из списка приложений твоего VPN.";
@@ -219,6 +248,17 @@ public class MainActivity extends Activity {
                 }
             });
         });
+    }
+
+    private boolean hasTelegramMessages(String html) {
+        String decoded = htmlDecode(html).toLowerCase();
+        return decoded.contains("tgme_widget_message") || decoded.contains("tgme_widget_message_text");
+    }
+
+    private boolean hasTelegramPost(String html, long postId) {
+        String decoded = htmlDecode(html);
+        return decoded.contains(CHANNEL + "/" + postId)
+            && (decoded.contains("tgme_widget_message") || decoded.contains("tgme_page"));
     }
 
     private long findOldestPostId(String html) {
@@ -304,7 +344,7 @@ public class MainActivity extends Activity {
         c.setReadTimeout(timeout);
         c.setInstanceFollowRedirects(true);
         c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/131 Mobile Safari/537.36");
-        c.setRequestProperty("Accept", "text/html,text/plain,*/*");
+        c.setRequestProperty("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");\n        c.setRequestProperty("Accept-Language", "en-US,en;q=0.9,ru;q=0.8");
         try {
             int code = c.getResponseCode();
             if (code != HttpURLConnection.HTTP_OK) throw new java.io.IOException("HTTP " + code);
