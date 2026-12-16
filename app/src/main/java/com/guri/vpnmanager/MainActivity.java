@@ -87,7 +87,7 @@ public class MainActivity extends Activity {
         TextView logo = text("GURI", 30, Color.WHITE, true);
         logo.setLetterSpacing(0.16f);
         root.addView(logo);
-        root.addView(text("Автоматический поиск VPN-подписок · версия 7.2.0", 15, Color.LTGRAY, false));
+        root.addView(text("Автоматический поиск VPN-подписок · версия 7.3.0", 15, Color.LTGRAY, false));
         root.addView(text("Ищет подписки в Telegram по ссылке https://t.me/PROXY_ZAWR/7099. Для доступа используй свой включённый VPN — GURI не создаёт собственный туннель.", 13, Color.LTGRAY, false), spaced());
 
         scanButton = button("НАЙТИ ПОДПИСКИ АВТОМАТИЧЕСКИ", false);
@@ -119,108 +119,55 @@ public class MainActivity extends Activity {
 
     private void startScan() {
         scanButton.setEnabled(false);
-        setStatus("Открываем исходную ссылку " + TELEGRAM_SOURCE_URL + " через текущее подключение телефона…");
+        setStatus("Открываем именно публикацию " + TELEGRAM_SOURCE_URL + " через текущее подключение телефона…");
         worker.execute(() -> {
             LinkedHashSet<String> batch = new LinkedHashSet<>();
             int pages = 0;
-            long oldestSeen = Long.MAX_VALUE;
             String problem = null;
             String lastEndpoint = "";
             try {
-                // Telegram public post previews use /s/<channel>/<message>, not the
-                // ordinary app deep-link URL. Keep the original URL intact for the user.
-                String[] anchorEndpoints = {
+                // 7099 is part of the exact Telegram message URL. It is NOT
+                // a history boundary, pagination cursor, or a request to scan
+                // all posts before/after that number.
+                String[] endpoints = {
                     "https://t.me/s/" + CHANNEL + "/" + SOURCE_POST_ID + "?embed=1&mode=tme",
                     "https://t.me/s/" + CHANNEL + "/" + SOURCE_POST_ID + "?embed=1",
-                    "https://telegram.me/s/" + CHANNEL + "/" + SOURCE_POST_ID + "?embed=1",
-                    TELEGRAM_SOURCE_URL + "?embed=1&mode=tme"
+                    "https://telegram.me/s/" + CHANNEL + "/" + SOURCE_POST_ID + "?embed=1"
                 };
-                String anchor = null;
+                String postHtml = null;
                 StringBuilder details = new StringBuilder();
-                for (String endpoint : anchorEndpoints) {
+                for (String endpoint : endpoints) {
                     lastEndpoint = endpoint;
                     try {
                         String candidate = get(endpoint, 25000);
-                        collectTelegramMessages(candidate, batch);
-                        if (hasTelegramPost(candidate, SOURCE_POST_ID) || hasTelegramMessages(candidate)) {
-                            anchor = candidate;
-                            break;
+                        if (!hasTelegramPost(candidate, SOURCE_POST_ID)) {
+                            details.append(hostSummary(candidate)).append(" ");
+                            continue;
                         }
-                        details.append(hostSummary(candidate)).append(" ");
+                        postHtml = candidate;
+                        break;
                     } catch (Exception ex) {
                         details.append(ex.getMessage()).append(". ");
                     }
                 }
 
-                // Also inspect the channel's public preview feed. This is separate
-                // from the exact post URL above: the post is the entry point, while
-                // the channel feed contains the surrounding/newer channel messages.
-                String[] feedEndpoints = {
-                    "https://t.me/s/" + CHANNEL,
-                    "https://telegram.me/s/" + CHANNEL,
-                    "https://t.me/s/" + CHANNEL + "?before=9999999999"
-                };
-                String page = null;
-                for (String endpoint : feedEndpoints) {
-                    lastEndpoint = endpoint;
-                    try {
-                        String candidate = get(endpoint, 25000);
-                        collectTelegramMessages(candidate, batch);
-                        if (hasTelegramMessages(candidate) || findOldestPostId(candidate) != Long.MAX_VALUE) {
-                            page = candidate;
-                            break;
-                        }
-                        details.append(hostSummary(candidate)).append(" ");
-                    } catch (Exception ex) {
-                        details.append(ex.getMessage()).append(". ");
-                    }
-                }
-                if (page == null && anchor != null) {
-                    // The linked post itself is still useful even if Telegram
-                    // refuses to expose the full channel feed.
-                    page = anchor;
-                    pages = 1;
-                }
-                if (page == null && batch.isEmpty()) {
-                    problem = "Не удалось получить исходную публикацию и публичную ленту Telegram. " + details.toString().trim()
-                        + "Проверь, что GURI не исключён из списка приложений твоего VPN.";
+                if (postHtml == null) {
+                    problem = "Не удалось открыть именно публикацию " + TELEGRAM_SOURCE_URL
+                        + ". Telegram не вернул её содержимое. " + details.toString().trim()
+                        + " Проверь, что GURI использует внешний VPN.";
                 } else {
-                    while (page != null && pages < 250 && oldestSeen > SOURCE_POST_ID
-                            && !Thread.currentThread().isInterrupted()) {
-                        pages++;
-                        collectTelegramMessages(page, batch);
-                        long oldest = findOldestPostId(page);
-                        if (oldest == Long.MAX_VALUE) {
-                            problem = "Не удалось распознать номера сообщений в ответе Telegram. " + hostSummary(page);
-                            break;
-                        }
-                        oldestSeen = Math.min(oldestSeen, oldest);
-                        if (oldest <= SOURCE_POST_ID) break;
-                        String nextUrl = "https://t.me/s/" + CHANNEL + "?before=" + oldest;
-                        lastEndpoint = nextUrl;
-                        String next;
-                        try {
-                            next = get(nextUrl, 20000);
-                            if (findOldestPostId(next) == Long.MAX_VALUE) {
-                                next = get("https://telegram.me/s/" + CHANNEL + "?before=" + oldest, 20000);
-                            }
-                        } catch (Exception ex) {
-                            problem = "Ошибка загрузки следующей страницы: " + ex.getMessage();
-                            break;
-                        }
-                        if (findOldestPostId(next) == Long.MAX_VALUE) {
-                            problem = "Telegram перестал отдавать ленту при переходе к старым сообщениям. " + hostSummary(next);
-                            break;
-                        }
-                        page = next;
-                        publishStatus("Проверено страниц: " + pages + ". Найдено ссылок: " + batch.size() + "…");
-                    }
-                    if (pages >= 250 && oldestSeen > SOURCE_POST_ID) {
-                        problem = "Достигнут предел проверки 250 страниц. Запусти поиск ещё раз позже.";
+                    pages = 1;
+                    // Parse only the requested post. Do not fetch the channel feed,
+                    // paginate, or compare message IDs with 7099.
+                    collectTelegramMessages(postHtml, batch);
+                    collectSubscriptionWebLinks(postHtml, batch);
+                    if (batch.isEmpty()) {
+                        problem = "Публикация " + TELEGRAM_SOURCE_URL
+                            + " открылась, но в её содержимом не обнаружены HAPP/VPN-ссылки.";
                     }
                 }
             } catch (Exception ex) {
-                problem = "Ошибка чтения Telegram: " + ex.getMessage()
+                problem = "Ошибка чтения публикации Telegram: " + ex.getMessage()
                     + ". Проверь, что GURI проходит через твой внешний VPN.";
             }
 
@@ -228,23 +175,20 @@ public class MainActivity extends Activity {
                 found.addAll(batch);
                 prefs.edit().putStringSet(SAVED, new LinkedHashSet<>(found)).apply();
             }
-            final long oldestResult = oldestSeen;
             final int checked = pages;
             final String problemResult = problem;
             final String endpointResult = lastEndpoint;
             runOnUiThread(() -> {
                 scanButton.setEnabled(true);
                 renderResults();
-                if (batch.isEmpty() && problemResult != null) {
-                    setStatus(problemResult + " Страниц проверено: " + checked
+                if (batch.isEmpty()) {
+                    setStatus((problemResult == null ? "Подписки в указанной публикации не обнаружены." : problemResult)
+                        + " Проверена только ссылка " + TELEGRAM_SOURCE_URL
                         + (endpointResult.isEmpty() ? "" : ". Последний адрес: " + endpointResult));
-                } else if (batch.isEmpty()) {
-                    setStatus("В доступной истории после " + TELEGRAM_SOURCE_URL
-                        + " подписки не обнаружены. Страниц проверено: " + checked
-                        + (oldestResult == Long.MAX_VALUE ? "." : ". Дошли до сообщения №" + oldestResult + "."));
                 } else {
-                    setStatus("Найдено ссылок: " + batch.size() + ". Всего сохранено: " + found.size()
-                        + ". Проверено страниц: " + checked + (problemResult == null ? "." : ". " + problemResult));
+                    setStatus("В публикации " + TELEGRAM_SOURCE_URL + " найдено новых ссылок: "
+                        + batch.size() + ". Всего сохранено: " + found.size()
+                        + ". Проверена одна публикация.");
                 }
             });
         });
