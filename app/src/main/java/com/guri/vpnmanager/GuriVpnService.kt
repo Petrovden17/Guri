@@ -15,6 +15,7 @@ import io.nekohasekai.libbox.BridgeSession
 import io.nekohasekai.libbox.CommandServer
 import io.nekohasekai.libbox.CommandServerHandler
 import io.nekohasekai.libbox.ConnectionOwner
+import io.nekohasekai.libbox.DNSModeDisabled
 import io.nekohasekai.libbox.InterfaceUpdateListener
 import io.nekohasekai.libbox.Libbox
 import io.nekohasekai.libbox.LocalDNSTransport
@@ -126,10 +127,26 @@ class GuriVpnService : VpnService(), PlatformInterface, CommandServerHandler {
         }
 
         if (options.autoRoute) {
-            val dns = options.dnsServerAddress
-            while (dns.hasNext()) {
-                val address = dns.next()
-                if (address.isNotBlank()) builder.addDnsServer(address)
+            // Android must be given sing-box's internal DNS endpoint. Without this,
+            // app-level lookups (e.g. t.me) use the underlying network and fail.
+            if (options.dnsMode != DNSModeDisabled) {
+                val dns = options.dnsServerAddress
+                val dnsAddresses = mutableListOf<String>()
+                while (dns.hasNext()) {
+                    val address = dns.next()
+                    if (address.isNotBlank()) dnsAddresses.add(address)
+                }
+                if (dnsAddresses.isEmpty()) {
+                    // TUN address is 172.19.0.1/30; sing-box's paired DNS endpoint.
+                    dnsAddresses.add("172.19.0.2")
+                    Log.w(TAG, "libbox returned no DNS address; using TUN DNS fallback 172.19.0.2")
+                }
+                dnsAddresses.forEach { address ->
+                    Log.i(TAG, "Registering VPN DNS server: $address")
+                    builder.addDnsServer(address)
+                }
+            } else {
+                Log.e(TAG, "sing-box reports DNS mode disabled; Telegram domain lookups will not work")
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 val r4 = options.inet4RouteAddress
@@ -160,6 +177,7 @@ class GuriVpnService : VpnService(), PlatformInterface, CommandServerHandler {
             builder.addAllowedApplication(packageName)
         }
 
+        Log.i(TAG, "Establishing VPN TUN: autoRoute=${options.autoRoute}, dnsMode=${options.dnsMode}")
         val pfd = builder.establish() ?: error("Android не разрешил создать VPN-туннель")
         tunDescriptor?.close()
         tunDescriptor = pfd
