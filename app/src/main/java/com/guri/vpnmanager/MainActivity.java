@@ -102,7 +102,7 @@ public class MainActivity extends Activity {
         TextView logo = text("GURI", 30, Color.WHITE, true);
         logo.setLetterSpacing(0.16f);
         root.addView(logo);
-        root.addView(text("Автоматический поиск VPN-подписок · версия 6.0.0", 15, Color.LTGRAY, false));
+        root.addView(text("Автоматический поиск VPN-подписок · версия 6.1.0", 15, Color.LTGRAY, false));
         root.addView(text("Проверяет канал @PROXY_ZAWR, начиная с публикации №7099, и последующие сообщения. Ничего вводить вручную не нужно.", 13, Color.LTGRAY, false), spaced());
 
         vpnButton = button("ПОДКЛЮЧИТЬ ВСТРОЕННЫЙ VPN", true);
