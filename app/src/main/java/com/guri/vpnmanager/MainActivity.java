@@ -53,6 +53,9 @@ public class MainActivity extends Activity {
     private static final Pattern CONFIG = Pattern.compile("(?i)(happ://add/[^\\s\\\"'<>]+|vless://[^\\s\\\"'<>]+|vmess://[^\\s\\\"'<>]+|trojan://[^\\s\\\"'<>]+|ss://[^\\s\\\"'<>]+|socks://[^\\s\\\"'<>]+)");
     private static final Pattern WEB = Pattern.compile("https?://[^\\s\\\"'<>]+", Pattern.CASE_INSENSITIVE);
     private static final String CHANNEL = "PROXY_ZAWR";
+    // Preserve the complete Telegram source URL exactly as supplied.
+    private static final String TELEGRAM_SOURCE_URL = "https://t.me/PROXY_ZAWR/7099";
+    private static final long SOURCE_POST_ID = 7099L;
     private static final String[] PUBLIC_VLESS_FEEDS = {
         "https://raw.githubusercontent.com/Au1rxx/free-vpn-subscriptions/main/output/v2ray-base64.txt",
         "https://raw.githubusercontent.com/mehrtat/vless-collector/main/vless.txt",
@@ -108,7 +111,7 @@ public class MainActivity extends Activity {
         logo.setLetterSpacing(0.16f);
         root.addView(logo);
         root.addView(text("Автоматический поиск VPN-подписок · версия 6.2.2", 15, Color.LTGRAY, false));
-        root.addView(text("Проверяет всю доступную публичную историю канала @PROXY_ZAWR — от новых сообщений к старым. Ничего вводить вручную не нужно.", 13, Color.LTGRAY, false), spaced());
+        root.addView(text("Использует ссылку https://t.me/PROXY_ZAWR/7099 как исходную точку и проверяет новые сообщения канала. Ничего вводить вручную не нужно.", 13, Color.LTGRAY, false), spaced());
 
         vpnButton = button("ПОДКЛЮЧИТЬ ВСТРОЕННЫЙ VPN", true);
         vpnButton.setOnClickListener(v -> connectBuiltInVpn());
@@ -178,15 +181,17 @@ private void startScan() {
             return;
         }
         scanButton.setEnabled(false);
-        setStatus("Подключаемся к каналу @PROXY_ZAWR и сканируем всю доступную историю…");
+        setStatus("Открываем исходную ссылку https://t.me/PROXY_ZAWR/7099 и проверяем сообщения канала…");
         worker.execute(() -> {
             LinkedHashSet<String> batch = new LinkedHashSet<>();
             int pages = 0;
             long oldestSeen = Long.MAX_VALUE;
             String scanProblem = null;
             try {
+                String sourcePage = get(TELEGRAM_SOURCE_URL, 15000);
+                collectTelegramMessages(sourcePage, batch);
                 String page = get("https://t.me/s/" + CHANNEL, 15000);
-                while (page != null && !page.isEmpty() && pages < 500 && !Thread.currentThread().isInterrupted()) {
+                while (page != null && !page.isEmpty() && pages < 500 && oldestSeen > SOURCE_POST_ID && !Thread.currentThread().isInterrupted()) {
                     pages++;
                     collectTelegramMessages(page, batch);
                     Matcher ids = POST_ID.matcher(page);
@@ -203,6 +208,7 @@ private void startScan() {
                         break;
                     }
                     oldestSeen = Math.min(oldestSeen, oldestOnPage);
+                    if (oldestOnPage <= SOURCE_POST_ID) break;
                     publishStatus("Канал @" + CHANNEL + ": проверено страниц " + pages + ", найдено ссылок " + batch.size() + "…");
                     page = get("https://t.me/s/" + CHANNEL + "?before=" + oldestOnPage, 15000);
                 }
@@ -224,7 +230,7 @@ private void startScan() {
                 if (batch.isEmpty() && problemForUi != null) {
                     setStatus(problemForUi + " Проверено страниц: " + pagesChecked + ".");
                 } else if (batch.isEmpty()) {
-                    setStatus("В просмотренных публикациях @" + CHANNEL + " ссылки подписок не обнаружены. Проверено страниц: " + pagesChecked
+                    setStatus("По ссылке " + TELEGRAM_SOURCE_URL + " и сообщениям канала @" + CHANNEL + " ссылки подписок не обнаружены. Проверено страниц: " + pagesChecked
                         + (oldest == Long.MAX_VALUE ? "." : ", самая старая публикация: " + oldest + ".")
                         + (pagesChecked >= 500 ? " Достигнут предел проверки в 500 страниц." : " Проверена доступная история канала."));
                 } else {
