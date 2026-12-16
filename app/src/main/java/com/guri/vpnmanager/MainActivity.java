@@ -382,6 +382,7 @@ public class MainActivity extends Activity {
     }
 
     private void startVpnService(String config) {
+        prefs.edit().putString("singbox_config", config).apply();
         Intent intent = new Intent(this, GuriVpnService.class)
             .setAction(GuriVpnService.ACTION_CONNECT)
             .putExtra(GuriVpnService.EXTRA_CONFIG, config);
